@@ -13,8 +13,8 @@ import {
 import { useIonRouter } from '@ionic/react';
 import {
   star, starOutline, locationOutline, calendarOutline,
-  trashOutline, createOutline, chevronForwardOutline,
-  chatbubbleOutline, timeOutline, peopleOutline,
+  trashOutline, createOutline, chevronForward,
+  chatbubblesOutline, timeOutline, peopleOutline,
 } from 'ionicons/icons';
 import {
   collection, getDocs, query, orderBy,
@@ -310,7 +310,7 @@ const MyReviews: React.FC = () => {
                       {review.anonymous && <span className="mr-anon-badge">Anonymous</span>}
                     </p>
                   </div>
-                  <IonIcon icon={chevronForwardOutline} className="mr-card-arrow" />
+                  <IonIcon icon={chevronForward} className="mr-card-arrow" />
                 </div>
 
 
@@ -319,7 +319,7 @@ const MyReviews: React.FC = () => {
                   <div className="mr-card-body">
                     {review.feeling && (
                       <p className="mr-card-feeling">
-                        <IonIcon icon={chatbubbleOutline} className="mr-meta-icon" />
+                        <IonIcon icon={chatbubblesOutline} className="mr-meta-icon" />
                         {review.feeling}
                       </p>
                     )}

@@ -12,6 +12,7 @@ import {
 } from '@ionic/react';
 import { useIonRouter, useIonViewWillEnter } from '@ionic/react';
 import {
+  heart,
   heartOutline,
   starOutline,
   person,
@@ -22,6 +23,7 @@ import {
   headsetOutline,
   warningOutline,
   phonePortraitOutline,
+  documentOutline,
   documentTextOutline,
   lockClosedOutline,
   logOutOutline,
@@ -29,12 +31,15 @@ import {
   personCircleOutline,
   scanOutline,
   checkmarkCircle,
+  checkmarkOutline,
   ellipseOutline,
+  searchOutline,
 } from 'ionicons/icons';
 import { doc, onSnapshot, setDoc, Timestamp, Unsubscribe } from 'firebase/firestore';
 import { firestore } from '../../firebase';
 
 import { useAuth } from '../../context/AuthContext';
+import { useTheme, ThemeMode } from '../../context/ThemeContext';
 import { getProfileCompletion, UserProfile } from '../../services/userProfileService';
 import { getProfilePicCache } from '../../utils/profileImageStorage';
 import './Settings.css';
@@ -50,6 +55,7 @@ const Settings: React.FC = () => {
   const [loggingOut, setLoggingOut] = useState(false);
   const [showDeleteAccountAlert, setShowDeleteAccountAlert] = useState(false);
   const [deletingAccount, setDeletingAccount] = useState(false);
+  const { preference, setPreference } = useTheme();
 
   // Keep ref to unsubscribe so we can clean up
   const unsubRef = useRef<Unsubscribe | null>(null);
@@ -110,6 +116,7 @@ const Settings: React.FC = () => {
       case 'My Reviews':       router.push('/my-reviews');                  break;
       case 'Tour Guide':       router.push('/tour');                        break;
       case 'Scan':             router.push('/scan');                        break;
+      case 'Privacy Settings': router.push('/settings/permissions');       break;
       case 'Help Center':      router.push('/settings/help');               break;
       case 'Contact Support':  router.push('/settings/contact-support');    break;
       case 'Report Problem':   router.push('/settings/report-problem');     break;
@@ -275,22 +282,45 @@ const Settings: React.FC = () => {
         <div className="section">
           <p className="section-title">Profile</p>
           <div className="card">
-            <Item icon={heartOutline}  color="red"    label="Favorites"  onClick={() => onItemClick('Favorites')}  />
+            <Item icon={heart}  color="red"    label="Favorites"  onClick={() => onItemClick('Favorites')}  />
             <Item icon={starOutline}   color="yellow" label="My Reviews" onClick={() => onItemClick('My Reviews')} />
             <Item icon={person}        color="blue"   label="Tour Guide" onClick={() => onItemClick('Tour Guide')} />
-            <Item icon={scanOutline}   color="blue"   label="Scan"       onClick={() => onItemClick('Scan')}       />
+            <Item icon={searchOutline}   color="blue"   label="Scan"       onClick={() => onItemClick('Scan')}       />
           </div>
         </div>
 
-        {/* ── Security ───────────────────────────────────────────── */}
-        {hasPasswordProvider && (
+        {/* ── Appearance ──────────────────────────────────────────────────── */}
         <div className="section">
-          <p className="section-title">Security</p>
+          <p className="section-title">Appearance</p>
           <div className="card">
-              <Item icon={lockClosedOutline} color="blue" label="Change Password" onClick={() => onItemClick('Change Password')} />
-            
+            <div className="item">
+              <div className="icon purple"><IonIcon icon={globeOutline} /></div>
+              <span>Theme</span>
+              <div className="theme-toggle-group">
+                {(['light', 'dark', 'system'] as ThemeMode[]).map(mode => (
+                  <button
+                    key={mode}
+                    className={`theme-toggle-btn${preference === mode ? ' theme-toggle-btn--active' : ''}`}
+                    onClick={() => setPreference(mode)}
+                  >
+                    {mode.charAt(0).toUpperCase() + mode.slice(1)}
+                  </button>
+                ))}
+              </div>
+            </div>
           </div>
-        </div>)}
+        </div>
+
+        {/* ── Privacy & Security ───────────────────────────────────────────── */}
+        <div className="section">
+          <p className="section-title">Privacy & Security</p>
+          <div className="card">
+            <Item icon={checkmarkOutline} color="cyan" label="Privacy Settings" onClick={() => onItemClick('Privacy Settings')} />
+            {hasPasswordProvider && (
+              <Item icon={lockClosedOutline} color="blue" label="Change Password" onClick={() => onItemClick('Change Password')} />
+            )}
+          </div>
+        </div>
 
         {/* ── Support ────────────────────────────────────────────────────── */}
         <div className="section">
@@ -307,7 +337,7 @@ const Settings: React.FC = () => {
           <p className="section-title">About</p>
           <div className="card">
             <Item icon={phonePortraitOutline} color="gray" label="About App"       onClick={() => onItemClick('About App')}       />
-            <Item icon={documentTextOutline}  color="gray" label="Terms & Privacy" onClick={() => onItemClick('Terms & Privacy')} />
+            <Item icon={documentOutline}  color="gray" label="Terms & Privacy" onClick={() => onItemClick('Terms & Privacy')} />
             {deletionDate ? (
               <div className="account-deletion-notice">
                 <strong>Scheduled for deletion</strong>

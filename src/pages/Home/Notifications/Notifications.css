@@ -219,6 +219,97 @@ ion-list.notif-list ion-item {
   margin: 0;
 }
 
+/* Keep notification meaning and icon colors visible on dark surfaces. */
+html.dark .notif-header,
+html[data-theme="dark"] .notif-header {
+  --background: rgba(15, 23, 42, 0.95);
+  border-bottom-color: var(--catour-border);
+}
+
+html.dark .notif-toolbar,
+html[data-theme="dark"] .notif-toolbar {
+  --background: transparent;
+}
+
+html.dark .notif-title,
+html[data-theme="dark"] .notif-title,
+html.dark .notif-item-title,
+html[data-theme="dark"] .notif-item-title,
+html.dark .notif-empty h3,
+html[data-theme="dark"] .notif-empty h3 {
+  color: var(--ion-text-color);
+}
+
+html.dark .notif-content,
+html[data-theme="dark"] .notif-content {
+  --background: var(--catour-page);
+}
+
+html.dark .notif-unread-banner,
+html[data-theme="dark"] .notif-unread-banner {
+  background: #102a46;
+  border-bottom-color: var(--catour-border);
+}
+
+html.dark .notif-unread-label,
+html[data-theme="dark"] .notif-unread-label {
+  color: #b9e5ff;
+}
+
+html.dark .notif-item,
+html[data-theme="dark"] .notif-item {
+  background: var(--catour-surface);
+  border-bottom-color: var(--catour-border);
+}
+
+html.dark .notif-item:active,
+html.dark .notif-item.unread,
+html[data-theme="dark"] .notif-item:active,
+html[data-theme="dark"] .notif-item.unread {
+  background: #142338;
+}
+
+html.dark .notif-item-message,
+html[data-theme="dark"] .notif-item-message {
+  color: var(--catour-text-muted);
+}
+
+html.dark .notif-icon-wrap.like,
+html[data-theme="dark"] .notif-icon-wrap.like {
+  background: #451d2b;
+  color: #fb7185 !important;
+}
+
+html.dark .notif-icon-wrap.rating,
+html[data-theme="dark"] .notif-icon-wrap.rating {
+  background: #453313;
+  color: #fbbf24 !important;
+}
+
+html.dark .notif-icon-wrap.location,
+html[data-theme="dark"] .notif-icon-wrap.location {
+  background: #123653;
+  color: #67c8ff !important;
+}
+
+html.dark .notif-icon-wrap.info,
+html[data-theme="dark"] .notif-icon-wrap.info {
+  background: #123b2d;
+  color: #4ade80 !important;
+}
+
+html.dark .notif-icon-wrap.system,
+html[data-theme="dark"] .notif-icon-wrap.system {
+  background: #30204f;
+  color: #c4b5fd !important;
+}
+
+html.dark .notif-empty-icon,
+html[data-theme="dark"] .notif-empty-icon {
+  background: #123653;
+  color: #93c5fd;
+}
+
 .notif-empty p {
   font-size: 14px;
   color: #94A3B8;

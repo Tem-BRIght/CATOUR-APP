@@ -53,7 +53,7 @@ const Terms: React.FC = () => {
       <IonHeader>
         <IonToolbar>
           <IonButtons slot="start">
-            <IonBackButton defaultHref="/tabs/settings" />
+            <IonBackButton defaultHref={returnTo || "/login"} />
           </IonButtons>
           <IonTitle>Terms &amp; Privacy</IonTitle>
         </IonToolbar>

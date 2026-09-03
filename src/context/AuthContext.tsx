@@ -6,6 +6,36 @@ import { onAuthStateChanged, User, signOut } from 'firebase/auth';
 import { doc, getDoc, setDoc, serverTimestamp } from 'firebase/firestore';
 import { auth, firestore } from '../firebase';
 
+const AUTH_ROLE_CACHE_KEY = 'catour:auth-role';
+
+interface CachedAuthRole {
+  uid: string;
+  role: Exclude<UserRole, null>;
+  mustChangePassword: boolean;
+  status: string;
+}
+
+function readCachedAuthRole(uid: string): CachedAuthRole | null {
+  try {
+    const raw = localStorage.getItem(AUTH_ROLE_CACHE_KEY);
+    if (!raw) return null;
+    const cached = JSON.parse(raw) as CachedAuthRole;
+    return cached.uid === uid && (cached.role === 'user' || cached.role === 'tourguide')
+      ? cached
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function cacheAuthRole(value: CachedAuthRole): void {
+  try {
+    localStorage.setItem(AUTH_ROLE_CACHE_KEY, JSON.stringify(value));
+  } catch {
+    // Offline access still works if storage is unavailable for this session.
+  }
+}
+
 export type UserRole = 'tourguide' | 'user' | null;
 
 interface AuthState {
@@ -20,66 +50,6 @@ interface AuthState {
   isLoading:          boolean;
   logout:             () => Promise<void>;
 }
-
-const AUTH_CACHE_KEY = 'catour:offline-auth-cache';
-
-export const readCachedAuthSession = (): {
-  uid: string;
-  role: UserRole;
-  status: string | null;
-  mustChangePassword: boolean;
-} | null => {
-  if (typeof window === 'undefined' || !('localStorage' in window)) return null;
-
-  try {
-    const raw = window.localStorage.getItem(AUTH_CACHE_KEY);
-    if (!raw) return null;
-
-    const parsed = JSON.parse(raw) as {
-      uid?: string;
-      role?: UserRole;
-      status?: string | null;
-      mustChangePassword?: boolean;
-    };
-
-    if (!parsed.uid || !parsed.role) return null;
-
-    return {
-      uid: parsed.uid,
-      role: parsed.role,
-      status: parsed.status ?? null,
-      mustChangePassword: parsed.mustChangePassword === true,
-    };
-  } catch (error) {
-    console.warn('[AuthContext] Failed to read cached auth session:', error);
-    return null;
-  }
-};
-
-export const hasCachedOfflineAuthSession = (): boolean => {
-  return !!readCachedAuthSession() && navigator.onLine === false;
-};
-
-const persistAuthSession = (uid: string, role: UserRole, status: string | null, mustChangePassword: boolean) => {
-  if (typeof window === 'undefined' || !('localStorage' in window)) return;
-
-  try {
-    window.localStorage.setItem(AUTH_CACHE_KEY, JSON.stringify({
-      uid,
-      role,
-      status,
-      mustChangePassword,
-      updatedAt: Date.now(),
-    }));
-  } catch (error) {
-    console.warn('[AuthContext] Failed to write cached auth session:', error);
-  }
-};
-
-const clearAuthSession = () => {
-  if (typeof window === 'undefined' || !('localStorage' in window)) return;
-  window.localStorage.removeItem(AUTH_CACHE_KEY);
-};
 
 const AuthContext = createContext<AuthState | undefined>(undefined);
 
@@ -99,7 +69,6 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       }
     }
 
-    clearAuthSession();
     await signOut(auth);
   };
 
@@ -117,46 +86,8 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   });
 
   useEffect(() => {
-    const cachedSession = readCachedAuthSession();
-    const offlineWithCachedSession = !navigator.onLine && !!cachedSession;
-
-    if (offlineWithCachedSession) {
-      const partialUser = { uid: cachedSession!.uid } as User;
-      setState({
-        currentUser:        partialUser,
-        user:               partialUser,
-        role:               cachedSession!.role,
-        status:             cachedSession!.status,
-        mustChangePassword: cachedSession!.mustChangePassword,
-        authError:         false,
-        isAuthenticated:    true,
-        authLoading:        false,
-        isLoading:          false,
-        logout,
-      });
-    }
-
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
       if (!user) {
-        const cachedSessionFallback = readCachedAuthSession();
-        if (!navigator.onLine && cachedSessionFallback) {
-          const partialUser = { uid: cachedSessionFallback.uid } as User;
-          setState({
-            currentUser:        partialUser,
-            user:               partialUser,
-            role:               cachedSessionFallback.role,
-            status:             cachedSessionFallback.status,
-            mustChangePassword: cachedSessionFallback.mustChangePassword,
-            authError:         false,
-            isAuthenticated:    true,
-            authLoading:        false,
-            isLoading:          false,
-            logout,
-          });
-          return;
-        }
-
-        clearAuthSession();
         setState({
           currentUser:        null,
           user:               null,
@@ -193,7 +124,12 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           ? guideSnap.data()?.mustChangePassword === true
           : mustChangePassword;
 
-        persistAuthSession(user.uid, nextRole, status, resolvedMustChangePassword);
+        cacheAuthRole({
+          uid: user.uid,
+          role: nextRole === null ? 'user' : nextRole,
+          mustChangePassword: resolvedMustChangePassword,
+          status,
+        });
 
         setState({
           currentUser:        user,
@@ -209,24 +145,22 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         });
       } catch (error) {
         console.error('[AuthContext] Error fetching user role:', error);
-        const cachedSessionFallback = readCachedAuthSession();
-        if (!navigator.onLine && cachedSessionFallback) {
-          const partialUser = { uid: cachedSessionFallback.uid } as User;
+        const cached = readCachedAuthRole(user.uid);
+        if (cached && (typeof navigator === 'undefined' || navigator.onLine === false)) {
           setState({
-            currentUser:        partialUser,
-            user:               partialUser,
-            role:               cachedSessionFallback.role,
-            status:             cachedSessionFallback.status,
-            mustChangePassword: cachedSessionFallback.mustChangePassword,
-            authError:         false,
-            isAuthenticated:    true,
-            authLoading:        false,
-            isLoading:          false,
+            currentUser: user,
+            user,
+            role: cached.role,
+            status: cached.status,
+            mustChangePassword: cached.mustChangePassword,
+            authError: false,
+            isAuthenticated: true,
+            authLoading: false,
+            isLoading: false,
             logout,
           });
           return;
         }
-
         setState({
           currentUser:        user,
           user:               user,

@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useId } from 'react';
 import './FeedbackOverlay.css';
 
 export interface FeedbackOverlayButton {
@@ -22,6 +22,7 @@ const FeedbackOverlay: React.FC<FeedbackOverlayProps> = ({
   message,
   buttons,
 }) => {
+  const titleId = `feedback-overlay-title-${useId()}`;
   useEffect(() => {
     if (!isOpen) return undefined;
 
@@ -56,10 +57,10 @@ const FeedbackOverlay: React.FC<FeedbackOverlayProps> = ({
         className="feedback-overlay-panel"
         role="dialog"
         aria-modal="true"
-        aria-labelledby={header ? 'feedback-overlay-title' : undefined}
+        aria-labelledby={header ? titleId : undefined}
       >
         <div className="feedback-overlay-header">
-          {header && <h2 id="feedback-overlay-title">{header}</h2>}
+          {header && <h2 id={titleId}>{header}</h2>}
           <button
             type="button"
             className="feedback-overlay-close"

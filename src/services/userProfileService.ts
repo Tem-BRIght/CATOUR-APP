@@ -51,17 +51,6 @@ export interface UserProfile {
 
 const userRef = (uid: string) => doc(firestore, 'users', uid);
 
-function cleanAddressString(address?: any): string {
-  if (!address) return '';
-  if (typeof address === 'string') return address.trim();
-  if (typeof address === 'object') {
-    if (address.full) return String(address.full).trim();
-    const parts = [address.brgy || address.barangay, address.city, address.district, address.region].filter(Boolean);
-    return parts.join(', ');
-  }
-  return String(address).trim();
-}
-
 function buildAddressFields(address?: UserAddress | string) {
   if (!address) return { addressString: '', addressStructured: { region: '', city: '', brgy: '' } };
 
@@ -156,12 +145,7 @@ export function getProfileCompletion(profile: UserProfile | null): number {
 export const getUserProfile = async (userId: string): Promise<UserProfile | null> => {
   try {
     const snap = await getDoc(userRef(userId));
-    if (!snap.exists()) return null;
-    const data = snap.data() as UserProfile;
-    if (data.address && typeof data.address !== 'string') {
-      data.address = cleanAddressString(data.address);
-    }
-    return data;
+    return snap.exists() ? (snap.data() as UserProfile) : null;
   } catch (err: any) {
     const code = typeof err?.code === 'string' ? err.code.toLowerCase() : '';
     const message = typeof err?.message === 'string' ? err.message.toLowerCase() : '';
@@ -197,15 +181,6 @@ export const updateUserProfile = async (
   }
 };
 
-const PROFILE_IMAGE_MAX_BYTES = 10 * 1024 * 1024;
-const PROFILE_IMAGE_MAX_DIMENSION = 1600;
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
-}
-
 export const uploadProfilePicture = async (
   userId: string,
   file:   File,
@@ -214,54 +189,32 @@ export const uploadProfilePicture = async (
     throw new Error('Only image files are supported.');
   }
 
-  if (file.size > PROFILE_IMAGE_MAX_BYTES) {
-    throw new Error(`Image is ${formatBytes(file.size)}. Please choose a file up to 10 MB.`);
-  }
-
-  const base64DataUrl = await new Promise<string>((resolve, reject) => {
+  // Compress and resize the image on the client
+  const compressedBlob = await new Promise<Blob>((resolve, reject) => {
     const img = new Image();
     const objectUrl = URL.createObjectURL(file);
 
     img.onload = () => {
-      try {
-        const MAX = PROFILE_IMAGE_MAX_DIMENSION;
-        let { width, height } = img;
+      const MAX = 500;
+      let { width, height } = img;
 
-        if (width > height) {
-          if (width > MAX) { height = Math.round((height * MAX) / width); width = MAX; }
-        } else {
-          if (height > MAX) { width = Math.round((width * MAX) / height); height = MAX; }
-        }
-
-        const canvas = document.createElement('canvas');
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          URL.revokeObjectURL(objectUrl);
-          reject(new Error('Failed to prepare the image for upload.'));
-          return;
-        }
-
-        let quality = 0.82;
-        let dataUrl = '';
-        do {
-          dataUrl = canvas.toDataURL('image/jpeg', quality);
-          const approxBytes = Math.ceil((dataUrl.length * 3) / 4);
-          if (approxBytes <= PROFILE_IMAGE_MAX_BYTES) {
-            URL.revokeObjectURL(objectUrl);
-            resolve(dataUrl);
-            return;
-          }
-          quality -= 0.08;
-        } while (quality >= 0.35);
-
-        URL.revokeObjectURL(objectUrl);
-        reject(new Error(`Image is ${formatBytes(file.size)}. Please choose a file up to 10 MB.`));
-      } catch (error) {
-        URL.revokeObjectURL(objectUrl);
-        reject(error);
+      if (width > height) {
+        if (width > MAX) { height = Math.round((height * MAX) / width); width = MAX; }
+      } else {
+        if (height > MAX) { width = Math.round((width * MAX) / height); height = MAX; }
       }
+
+      const canvas = document.createElement('canvas');
+      canvas.width  = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d')!;
+      ctx.drawImage(img, 0, 0, width, height);
+
+      URL.revokeObjectURL(objectUrl);
+      canvas.toBlob((blob) => {
+        if (blob) resolve(blob);
+        else reject(new Error('Failed to compress image.'));
+      }, 'image/jpeg', 0.8);
     };
 
     img.onerror = () => {
@@ -273,6 +226,15 @@ export const uploadProfilePicture = async (
     img.src = objectUrl;
   });
 
-  await updateUserProfile(userId, { img: base64DataUrl });
-  return base64DataUrl;
+  // Upload to Firebase Storage
+  const { ref, uploadBytes, getDownloadURL } = await import('firebase/storage');
+  const { storage } = await import('../firebase');
+
+  const storageRef = ref(storage, `profilePics/${userId}.jpg`);
+  await uploadBytes(storageRef, compressedBlob, { contentType: 'image/jpeg' });
+  const downloadUrl = await getDownloadURL(storageRef);
+
+  // Store the URL in Firestore (not base64)
+  await updateUserProfile(userId, { img: downloadUrl });
+  return downloadUrl;
 };

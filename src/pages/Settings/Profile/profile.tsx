@@ -8,7 +8,7 @@ import {
   IonBackButton, IonInput, IonSelect, IonSelectOption
 } from '@ionic/react';
 import {
-  ellipsisVertical, camera, person, location, mail,
+  ellipsisVertical, camera, person, location, mail, mailOutline,
   save, close, bookOutline, homeOutline, createOutline,
   calendarOutline, peopleOutline, flagOutline, checkmarkCircle, ellipseOutline
 } from 'ionicons/icons';
@@ -43,15 +43,11 @@ function getSelectValue(value: string | undefined, options: string[]) {
 }
 
 
-function formatAddress(address: (UserAddress & { full?: string; barangay?: string; district?: string }) | string | undefined): string {
+function formatAddress(address: UserAddress | string | undefined): string {
   if (!address) return '-';
-  if (typeof address === 'string') return address.trim() || '-';
-  if (typeof address === 'object') {
-    if (address.full) return String(address.full).trim() || '-';
-    const parts = [address.brgy || address.barangay, address.city, address.district, address.region].filter(Boolean);
-    return parts.length ? parts.join(', ') : '-';
-  }
-  return String(address).trim() || '-';
+  if (typeof address === 'string') return address || '-';
+  const parts = [address.brgy, address.city, address.region].filter(Boolean);
+  return parts.length ? parts.join(', ') : '-';
 }
 
 function normalizeAddressValue(address: UserAddress | string | undefined): UserAddress {
@@ -464,7 +460,7 @@ const Profile: React.FC = () => {
                     </IonItem>
 
                     <IonItem>
-                      <IonIcon icon={mail} slot="start" />
+                      <IonIcon icon={mailOutline} slot="start" />
                       <IonLabel>
                         <h3>Email</h3>
                         <p>{userProfile.email}</p>

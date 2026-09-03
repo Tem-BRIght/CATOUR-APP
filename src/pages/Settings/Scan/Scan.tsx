@@ -14,7 +14,7 @@ import {
 } from '@ionic/react';
 import { useIonRouter } from '@ionic/react';
 import {
-  qrCodeOutline, flashOutline, flashOffOutline,
+  qrCodeOutline, flashOutline, closeOutline,
   imageOutline, checkmarkCircle, alertCircleOutline,
   refreshOutline,
 } from 'ionicons/icons';
@@ -261,15 +261,12 @@ const Scan: React.FC = () => {
           return;
         }
 
-        // The QR confirms attendance only. Registration must already exist
-        // from the /tour join flow; an unregistered scan stays on this page.
         await checkInTouristToSession(sessionId, user.uid);
         await createNotification({
           userId: user.uid,
-          type: 'checked_in',
+          type: 'location',
           title: 'Attendance confirmed',
           message: `Your attendance is confirmed for ${sessionData.destinationName || 'this tour'}.`,
-          sessionId,
         });
       } catch (err: any) {
         console.warn('[Scan] session join failed:', err);
@@ -419,7 +416,7 @@ const Scan: React.FC = () => {
           <IonTitle>Scan QR Code</IonTitle>
           <IonButtons slot="end">
             <button className="scan-hdr-btn" onClick={toggleTorch} disabled={!scanning} aria-label="Toggle torch">
-              <IonIcon icon={torchOn ? flashOutline : flashOffOutline} />
+              <IonIcon icon={torchOn ? flashOutline : closeOutline} />
             </button>
           </IonButtons>
         </IonToolbar>

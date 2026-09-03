@@ -245,3 +245,36 @@ ion-content {
 .email-verified-badge--active {
   color: #60a5fa; /* blue when verified */
 }
+
+/* ── Theme toggle ── */
+.theme-toggle-group {
+  display: flex;
+  gap: 4px;
+  background: #f1f5f9;
+  border-radius: 10px;
+  padding: 3px;
+}
+
+.theme-toggle-btn {
+  border: none;
+  background: transparent;
+  padding: 6px 12px;
+  font-size: 12px;
+  font-weight: 500;
+  color: #6b7280;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: all 0.2s ease;
+  white-space: nowrap;
+}
+
+.theme-toggle-btn--active {
+  background: #fff;
+  color: #0d2f6e;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+  font-weight: 600;
+}
+
+.theme-toggle-btn:hover:not(.theme-toggle-btn--active) {
+  color: #374151;
+}

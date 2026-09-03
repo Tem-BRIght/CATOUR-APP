@@ -3,6 +3,7 @@ http://ionicframework.com/docs/theming/ */
 
 @import url('https://fonts.googleapis.com/css2?family=Sora:wght@300;400;500;600;700;800&display=swap');
 
+/* ── Light Mode (Default) ──────────────────────────────────────────────── */
 :root {
   --catour-brand-blue: #1aa7ff;
   --catour-navy: #0d2f6e;
@@ -27,10 +28,7 @@ http://ionicframework.com/docs/theming/ */
   --ion-card-background: var(--catour-surface);
   --ion-item-border-color: var(--catour-border);
   --ion-font-family: 'Sora', 'Segoe UI', sans-serif;
-}
-
-html {
-  color-scheme: light dark;
+  color-scheme: light;
 }
 
 html,
@@ -50,13 +48,81 @@ body {
   background: var(--catour-page);
 }
 
-.ion-page,
-ion-page {
-  background: var(--catour-surface, #ffffff);
+/* ── Dark Mode ─────────────────────────────────────────────────────────── */
+/* Applied via html.dark class OR data-theme="dark" attribute */
+html.dark,
+html[data-theme="dark"],
+.ion-palette-dark {
+  --catour-brand-blue: #67c8ff;
+  --catour-navy: #a9d4ff;
+  --catour-sky: #8dd5ff;
+  --catour-surface: #0f172a;
+  --catour-page: #08121f;
+  --catour-border: #1c2f47;
+  --catour-text-muted: #a9bfd8;
+  --ion-background-color: var(--catour-page);
+  --ion-background-color-rgb: 8, 18, 31;
+  --ion-text-color: #edf6ff;
+  --ion-text-color-rgb: 237, 246, 255;
+  --ion-item-background: var(--catour-surface);
+  --ion-toolbar-background: var(--catour-surface);
+  --ion-card-background: var(--catour-surface);
+  --ion-item-border-color: var(--catour-border);
+  --ion-color-medium: #a9bfd8;
+  --ion-color-medium-rgb: 169, 191, 216;
+  --ion-color-light: #17273d;
+  --ion-color-dark: #edf6ff;
+  --ion-item-color: var(--ion-text-color);
+  --ion-label-color: var(--ion-text-color);
+  --ion-icon-color: var(--ion-text-color);
+  color-scheme: dark;
 }
 
+html.dark body,
+html[data-theme="dark"] body,
+.ion-palette-dark body {
+  color: var(--ion-text-color);
+  background: var(--catour-page);
+}
+
+html.dark .ion-page,
+html.dark ion-page,
+html[data-theme="dark"] .ion-page,
+html[data-theme="dark"] ion-page,
+.ion-palette-dark .ion-page,
+.ion-palette-dark ion-page {
+  background: var(--catour-page);
+  color: var(--ion-text-color);
+}
+
+html.dark ion-label,
+html[data-theme="dark"] ion-label,
+html.dark ion-item,
+html[data-theme="dark"] ion-item,
+html.dark .item-native,
+html[data-theme="dark"] .item-native,
+html.dark .tab-button,
+html[data-theme="dark"] .tab-button {
+  color: var(--ion-text-color) !important;
+  --color: var(--ion-text-color) !important;
+  --ion-color-base: var(--ion-text-color) !important;
+}
+
+html.dark ion-icon,
+html[data-theme="dark"] ion-icon {
+  color: var(--ion-text-color);
+  opacity: 1;
+}
+
+html.dark ion-icon svg,
+html[data-theme="dark"] ion-icon svg {
+  fill: currentColor;
+}
+
+/* ── System Auto Dark Mode ─────────────────────────────────────────────── */
+/* Only applies when user hasn't explicitly chosen Light mode */
 @media (prefers-color-scheme: dark) {
-  :root {
+  html:not(.light):not([data-theme="light"]) {
     --catour-brand-blue: #67c8ff;
     --catour-navy: #a9d4ff;
     --catour-sky: #8dd5ff;
@@ -72,19 +138,49 @@ ion-page {
     --ion-toolbar-background: var(--catour-surface);
     --ion-card-background: var(--catour-surface);
     --ion-item-border-color: var(--catour-border);
+    --ion-color-medium: #a9bfd8;
+    --ion-color-medium-rgb: 169, 191, 216;
+    --ion-color-light: #17273d;
+    --ion-color-dark: #edf6ff;
+    --ion-item-color: var(--ion-text-color);
+    --ion-label-color: var(--ion-text-color);
+    --ion-icon-color: var(--ion-text-color);
+    color-scheme: dark;
   }
 
-  body {
+  html:not(.light):not([data-theme="light"]) body {
     color: var(--ion-text-color);
     background: var(--catour-page);
   }
 
-  .ion-page,
-  ion-page {
+  html:not(.light):not([data-theme="light"]) .ion-page,
+  html:not(.light):not([data-theme="light"]) ion-page {
     background: var(--catour-page);
+    color: var(--ion-text-color);
+  }
+
+  html:not(.light):not([data-theme="light"]) ion-label,
+  html:not(.light):not([data-theme="light"]) ion-item,
+  html:not(.light):not([data-theme="light"]) ion-icon,
+  html:not(.light):not([data-theme="light"]) .item-native,
+  html:not(.light):not([data-theme="light"]) .tab-button {
+    color: var(--ion-text-color) !important;
+    --color: var(--ion-text-color) !important;
+    --ion-color-base: var(--ion-text-color) !important;
+  }
+
+  html:not(.light):not([data-theme="light"]) ion-icon {
+    opacity: 1;
   }
 }
 
+/* ── Force Light Mode ──────────────────────────────────────────────────── */
+html.light,
+html[data-theme="light"] {
+  color-scheme: light;
+}
+
+/* ── Safe Area Utilities ───────────────────────────────────────────────── */
 .safe-area-page {
   padding-top: var(--catour-safe-top);
   padding-right: var(--catour-safe-right);
@@ -108,6 +204,7 @@ ion-content.safe-area-content {
   --padding-start: var(--catour-safe-left);
 }
 
+/* ── Typography ────────────────────────────────────────────────────────── */
 h1,
 h2,
 h3,
@@ -134,6 +231,7 @@ select {
   letter-spacing: -0.06em;
 }
 
+/* ── Auth Loading Overlay ──────────────────────────────────────────────── */
 .auth-loading-overlay {
   position: fixed;
   top: 0;
@@ -150,4 +248,8 @@ select {
   font-size: 1rem;
 }
 
-
+html.dark .auth-loading-overlay,
+html[data-theme="dark"] .auth-loading-overlay {
+  background: rgba(8, 18, 31, 0.85);
+  color: #edf6ff;
+}

@@ -384,7 +384,7 @@ const History: React.FC = () => {
               </div>
               <IonList className="tourist-table-list">
                 {selectedSession.tourists.map((tourist: any, index: number) => (
-                  <IonItem key={tourist.id} className="tourist-table-row" lines="full">
+                  <IonItem key={tourist.uid || tourist.id || index} className="tourist-table-row" lines="full">
                     <div className="col-no">{index + 1}</div>
                     <div className="col-name">{tourist.name}</div>
                     <div className="col-email">{tourist.email}</div>

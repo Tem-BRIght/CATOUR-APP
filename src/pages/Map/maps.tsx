@@ -1,19 +1,19 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { IonPage, IonIcon } from '@ionic/react';
 import {
-  arrowBack,
+  arrowBackOutline,
   close,
   locationOutline,
   searchOutline,
   star,
-  
 } from 'ionicons/icons';
 import { useHistory, useLocation } from 'react-router-dom';
 import './maps.css';
 
-import { GoogleMap, MarkerF, InfoWindow, useJsApiLoader } from '@react-google-maps/api';
+import { LoadScript, GoogleMap, MarkerF, InfoWindow } from '@react-google-maps/api';
 
-import { fetchDestinationById, fetchDestinations } from '../../services/destinationService';
+import { fetchDestinationById, fetchDestinations, searchCachedDestinations, hasCachedDestinations } from '../../services/destinationService';
+import { isOffline } from '../../services/destinationService';
 import { useUserLocation } from '../../services/useUserLocation';
 import { formatDistance } from '../../services/distance';
 // routingService walking/directions helpers removed from this file
@@ -42,10 +42,6 @@ const MapPage: React.FC<{ destinationId?: string }> = ({ destinationId }) => {
   const history = useHistory();
   const routerLocation = useLocation();
   const { coords } = useUserLocation();
-  const { isLoaded: mapsLoaded } = useJsApiLoader({
-    id: 'catour-google-maps',
-    googleMapsApiKey: import.meta.env.VITE_GOOGLE_MAPS_API_KEY,
-  });
 
   const mapRef = useRef<google.maps.Map | null>(null);
   const [mapCenter, setMapCenter] = useState<{ lat: number; lng: number }>({ lat: 14.5995, lng: 120.9842 });
@@ -66,6 +62,7 @@ const MapPage: React.FC<{ destinationId?: string }> = ({ destinationId }) => {
   const [selectedDest,    setSelectedDest]    = useState<Destination | null>(null);
   const [error,           setError]           = useState<string | null>(null);
   const [isSearching,     setIsSearching]     = useState(false);
+  const [resultsFromCache, setResultsFromCache] = useState(false);
   // ── Panel visible = input is focused. Managed via focus/blur events. ──────
   const [panelOpen,       setPanelOpen]       = useState(false);
   // ── Keyboard-focused result index (-1 = none) ─────────────────────────────
@@ -95,17 +92,26 @@ const MapPage: React.FC<{ destinationId?: string }> = ({ destinationId }) => {
       setSearchResults([]);
       setIsSearching(false);
       setFocusedIndex(-1);
+      setResultsFromCache(false);
       return;
     }
     setIsSearching(true);
     setFocusedIndex(-1);
     const timer = setTimeout(() => {
-      const filtered = allDestinations.filter(d =>
-        (d.title || d.name || '').toLowerCase().includes(q) ||
-        (d.address || '').toLowerCase().includes(q) ||
-        (d.category || '').toLowerCase().includes(q)
-      );
-      setSearchResults(filtered);
+      // If offline or no live data, search from cache
+      if (isOffline() || allDestinations.length === 0) {
+        const { results, isStale } = searchCachedDestinations(q);
+        setSearchResults(results);
+        setResultsFromCache(true);
+      } else {
+        const filtered = allDestinations.filter(d =>
+          (d.title || d.name || '').toLowerCase().includes(q) ||
+          (d.address || '').toLowerCase().includes(q) ||
+          (d.category || '').toLowerCase().includes(q)
+        );
+        setSearchResults(filtered);
+        setResultsFromCache(false);
+      }
       setIsSearching(false);
     }, 200);
     return () => clearTimeout(timer);
@@ -163,10 +169,7 @@ const MapPage: React.FC<{ destinationId?: string }> = ({ destinationId }) => {
       const target = focusedIndex >= 0
         ? displayedList[focusedIndex]
         : displayedList[0];
-      if (target) {
-        flyToDestination(target);
-        history.push(`/destination/${target.id}`, target);
-      }
+      if (target) flyToDestination(target);
       return;
     }
   };
@@ -285,11 +288,6 @@ const MapPage: React.FC<{ destinationId?: string }> = ({ destinationId }) => {
   const handleGoClick = (dest: Destination) =>
     history.push(`/destination/${dest.id}`, dest);
 
-  const handleResultSelect = (dest: Destination) => {
-    flyToDestination(dest);
-    history.push(`/destination/${dest.id}`, dest);
-  };
-
   const clearSearch = () => {
     if (blurTimerRef.current) clearTimeout(blurTimerRef.current);
     setSearchQuery('');
@@ -355,7 +353,11 @@ const MapPage: React.FC<{ destinationId?: string }> = ({ destinationId }) => {
       <div className="map-page-wrapper">
 
           <div className="map-container">
-            {mapsLoaded && (
+            <LoadScript
+              googleMapsApiKey={import.meta.env.VITE_GOOGLE_MAPS_API_KEY}
+              loadingElement={<div style={{ display: 'none' }} />}
+              onError={() => setMapLoadError(true)}
+            >
               <GoogleMap
                 mapContainerStyle={{ height: '100%', width: '100%' }}
                 center={mapCenter}
@@ -417,7 +419,7 @@ const MapPage: React.FC<{ destinationId?: string }> = ({ destinationId }) => {
 
                 
               </GoogleMap>
-            )}
+            </LoadScript>
             {mapLoadError && !mapReady && (
               <div className="map-loading map-load-error">
                 <p>Map unavailable on this connection.</p>
@@ -438,7 +440,7 @@ const MapPage: React.FC<{ destinationId?: string }> = ({ destinationId }) => {
                 onClick={() => history.goBack()}
                 aria-label="Back"
               >
-                <IonIcon icon={arrowBack} />
+                <IonIcon icon={arrowBackOutline} />
               </button>
 
               <div className="map-search-bar">
@@ -504,6 +506,9 @@ const MapPage: React.FC<{ destinationId?: string }> = ({ destinationId }) => {
                       {hasQuery
                         ? `${displayedList.length} destination${displayedList.length !== 1 ? 's' : ''} found`
                         : `All destinations (${displayedList.length})`}
+                      {resultsFromCache && (
+                        <span className="cache-badge">Cached</span>
+                      )}
                     </div>
                   )}
 
@@ -514,7 +519,7 @@ const MapPage: React.FC<{ destinationId?: string }> = ({ destinationId }) => {
                       aria-selected={focusedIndex === idx}
                       className={`result-item ${focusedIndex === idx ? 'keyboard-focus' : ''} ${selectedDest?.id === dest.id ? 'active' : ''}`}
                       onMouseEnter={() => setFocusedIndex(idx)}
-                      onClick={() => handleResultSelect(dest)}
+                      onClick={() => flyToDestination(dest)}
                     >
                       <div className="result-pin-icon">
                         <IonIcon icon={locationOutline} />

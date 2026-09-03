@@ -116,6 +116,45 @@
   font-weight: 400;
 }
 
+html.dark .map-header,
+html[data-theme="dark"] .map-header {
+  background: var(--catour-surface);
+  border-bottom-color: var(--catour-border);
+}
+
+html.dark .map-back-btn,
+html[data-theme="dark"] .map-back-btn {
+  color: var(--ion-text-color);
+}
+
+html.dark .map-search-bar,
+html[data-theme="dark"] .map-search-bar,
+html.dark .search-results-panel,
+html[data-theme="dark"] .search-results-panel,
+html.dark .dest-bottom-card,
+html[data-theme="dark"] .dest-bottom-card {
+  background: var(--catour-surface);
+  border-color: var(--catour-border);
+}
+
+html.dark .map-search-input,
+html[data-theme="dark"] .map-search-input,
+html.dark .result-name,
+html[data-theme="dark"] .result-name,
+html.dark .dest-card-name,
+html[data-theme="dark"] .dest-card-name {
+  color: var(--ion-text-color);
+}
+
+html.dark .map-search-icon,
+html[data-theme="dark"] .map-search-icon,
+html.dark .result-addr,
+html[data-theme="dark"] .result-addr,
+html.dark .dest-card-addr,
+html[data-theme="dark"] .dest-card-addr {
+  color: var(--catour-text-muted);
+}
+
 /* Clear (X) button */
 .map-clear-btn {
   flex-shrink: 0;
@@ -168,7 +207,7 @@
 }
 
 .search-results-panel.open {
-  max-height: 60vh;
+  max-height: 30vh;
   overflow-y: auto;
 }
 
@@ -181,6 +220,20 @@
   text-transform: uppercase;
   letter-spacing: 0.04em;
   font-family: 'DM Sans', sans-serif;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.cache-badge {
+  background: #FEF3C7;
+  color: #92400E;
+  font-size: 9px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 4px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
 }
 
 .result-item {

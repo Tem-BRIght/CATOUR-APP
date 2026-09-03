@@ -919,37 +919,44 @@ ion-title {
   --border-radius: 0.85rem;
   display: flex;
   font-weight: 700;
+}/* ── AVAILABLE SLOTS modal ── */
+.slots-modal {
+  --border-radius: 1.5rem 1.5rem 0 0;
+  --background: transparent;
 }
- 
-/* ── AVAILABLE SLOTS modal ── */
+
 .slots-modal-overlay {
   position: fixed;
   inset: 0;
-  background: rgba(13, 47, 110, 0.35);
+  z-index: 1000;
   display: flex;
   align-items: flex-end;
-  z-index: 1000;
-  animation: slotsFadeIn 0.2s ease;
+  justify-content: center;
+  background: rgba(15, 35, 70, 0.34);
+  animation: slotsOverlayIn 0.2s ease-out;
 }
- 
-@keyframes slotsFadeIn {
+
+@keyframes slotsOverlayIn {
   from { opacity: 0; }
-  to   { opacity: 1; }
+  to { opacity: 1; }
 }
- 
+
 .slots-modal-sheet {
   background: #ffffff;
   width: 100%;
-  max-height: 80vh;
-  overflow-y: auto;
+  max-height: min(70dvh, 680px);
+  min-height: 260px;
   border-radius: 1.5rem 1.5rem 0 0;
-  padding: 0.75rem 1.25rem 1.5rem 1.25rem;
-  animation: slotsSlideUp 0.25s ease;
+  box-shadow: 0 -8px 30px rgba(15, 35, 70, 0.16);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0.75rem 1.25rem 1.5rem;
+  animation: slotsSheetIn 0.24s ease-out;
 }
- 
-@keyframes slotsSlideUp {
-  from { transform: translateY(24px); opacity: 0; }
-  to   { transform: translateY(0);    opacity: 1; }
+
+@keyframes slotsSheetIn {
+  from { transform: translateY(18px); }
+  to { transform: translateY(0); }
 }
  
 .slots-modal-drag {

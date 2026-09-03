@@ -1,11 +1,10 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { useHistory } from 'react-router-dom';
 import {
   IonContent, IonPage, IonToolbar, IonButtons,
   IonBackButton, IonButton, IonInput, IonItem, IonLabel,
   IonIcon, IonLoading, IonAvatar, IonSelect, IonSelectOption,
 } from '@ionic/react';
-import { useIonViewWillEnter } from '@ionic/react';
+import { useIonRouter, useIonViewWillEnter } from '@ionic/react';
 import { arrowBackOutline, cameraOutline, checkmarkCircleOutline } from 'ionicons/icons';
 import { createUserWithEmailAndPassword, deleteUser, signOut } from "firebase/auth";
 import { auth } from "../../../firebase";
@@ -23,7 +22,7 @@ const RELIGIONS = [
 ];
 
 const GoogleUserProfile: React.FC = () => {
-  const history  = useHistory();
+  const history  = useIonRouter();
   const { signupData, updateSignupData, resetSignupData } = useSignup();
   const { user: authUser } = useAuth();
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -58,8 +57,8 @@ const GoogleUserProfile: React.FC = () => {
 
 
   useEffect(() => {
-    if (!isGoogleUser && !signupData.email) history.push('/login');
-  }, [isGoogleUser, signupData.email, history]);
+    if (!isGoogleUser && (!signupData.email || !signupData.password)) history.push('/signUp1', 'root', 'replace');
+  }, [isGoogleUser, signupData.email, signupData.password, history]);
 
   const handleCancel = async () => {
     setShowCancelAlert(false);
@@ -77,7 +76,7 @@ const GoogleUserProfile: React.FC = () => {
       await signOut(auth).catch(() => undefined);
       resetSignupData();
       setLoading(false);
-      history.replace('/login');
+      history.push('/login', 'root', 'replace');
     }
   };
 
@@ -168,7 +167,9 @@ const GoogleUserProfile: React.FC = () => {
         }
       } else {
         if (!email || !signupData.password) {
-          throw new Error('Missing signup credentials. Please start again from the account creation step.');
+          // Context lost (page refresh or direct navigation) — restart signup flow
+          history.push('/signUp1', 'root', 'replace');
+          return;
         }
         const userCredential = await createUserWithEmailAndPassword(auth, email, signupData.password);
         userId = userCredential.user.uid;
@@ -196,7 +197,7 @@ const GoogleUserProfile: React.FC = () => {
 
       await createUserProfile(userId, userData);
       resetSignupData();
-      history.push('/home');
+      history.push('/home', 'root', 'replace');
     } catch (error: any) {
       const message =
         error.code === 'auth/email-already-in-use'
@@ -342,7 +343,7 @@ const GoogleUserProfile: React.FC = () => {
               <div className="checkbox-wrapper">
                 <input
                   type="checkbox"
-                  id="terms"
+                  id="google-terms"
                   checked={acceptedTerms}
                   onChange={e => {
                     setAcceptedTerms(e.target.checked);
@@ -350,7 +351,7 @@ const GoogleUserProfile: React.FC = () => {
                   }}
                   className="terms-checkbox"
                 />
-                <label htmlFor="terms" className="terms-label">
+                <label htmlFor="google-terms" className="terms-label">
                   I agree to the{' '}
                   <a
                     href="#"

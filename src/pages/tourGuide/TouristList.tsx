@@ -36,13 +36,12 @@ import {
 import { useAuth } from '../../context/AuthContext';
 import { subscribeSession, updateSessionStatus, markStopVisited, unmarkStopVisited } from '../../services/sessionService';
 import type { TourSession, Tourist } from '../../services/sessionService';
-import { sanitizeGuideVisibleTourist } from '../../services/sessionService';
 import { getOrCreateChat, sendMessage, subscribeMessages, ChatMessage } from '../../services/chatService';
 import { collection, doc, getDoc, getDocs, documentId, orderBy, query, where, setDoc, serverTimestamp } from 'firebase/firestore';
 import { firestore } from '../../firebase';
-import { DirectionsRenderer, GoogleMap, MarkerF, useJsApiLoader } from '@react-google-maps/api';
+import TourStopsMap, { TourStop, LiveLatLng } from './TourStopsMap';
 import { useUserLocation } from '../../services/useUserLocation';
-import { shouldShowTouristList } from './touristListAccess';
+import OfflineBanner from '../../components/OfflineBanner';
 import './TouristList.css';
 
 const resolveCoords = (dest: any): { lat: number; lng: number } | null => {
@@ -62,127 +61,6 @@ const resolveCoords = (dest: any): { lat: number; lng: number } | null => {
   return { lat: Number(lat), lng: Number(lng) };
 };
 
-interface TourStop {
-  id: string;
-  name: string;
-  lat: number;
-  lng: number;
-}
-
-interface LiveLatLng {
-  lat: number;
-  lng: number;
-}
-
-const TourStopsMap: React.FC<{
-  stops: TourStop[];
-  guideLocation?: LiveLatLng | null;
-  routeOrigin?: LiveLatLng | null;
-  routeDestination?: LiveLatLng | null;
-  height?: number;
-}> = ({ stops, guideLocation, routeOrigin, routeDestination, height = 200 }) => {
-  const mapRef = useRef<google.maps.Map | null>(null);
-  const { isLoaded: mapsLoaded } = useJsApiLoader({
-    id: 'catour-google-maps',
-    googleMapsApiKey: import.meta.env.VITE_GOOGLE_MAPS_API_KEY,
-  });
-  const [directions, setDirections] = useState<google.maps.DirectionsResult | null>(null);
-  const points = [
-    ...stops.map((stop) => ({ lat: stop.lat, lng: stop.lng })),
-    ...(guideLocation ? [guideLocation] : []),
-  ].filter((point) => Number.isFinite(point.lat) && Number.isFinite(point.lng));
-
-  if (points.length === 0) return null;
-
-  const center = points[0];
-  const fitMapToPoints = () => {
-    const map = mapRef.current;
-    if (!map) return;
-
-    if (points.length === 1) {
-      map.setCenter(points[0]);
-      map.setZoom(14);
-      return;
-    }
-
-    const bounds = new google.maps.LatLngBounds();
-    points.forEach((point) => bounds.extend(point));
-    map.fitBounds(bounds, { top: 40, bottom: 40, left: 40, right: 40 });
-  };
-
-  const handleMapLoad = (map: google.maps.Map) => {
-    mapRef.current = map;
-    fitMapToPoints();
-  };
-
-  useEffect(() => {
-    if (!routeOrigin || !routeDestination || !window.google?.maps) {
-      setDirections(null);
-      return;
-    }
-
-    new google.maps.DirectionsService().route(
-      {
-        origin: routeOrigin,
-        destination: routeDestination,
-        travelMode: google.maps.TravelMode.WALKING,
-      },
-      (result, status) => {
-        if (status === google.maps.DirectionsStatus.OK && result) setDirections(result);
-        else setDirections(null);
-      }
-    );
-  }, [routeOrigin?.lat, routeOrigin?.lng, routeDestination?.lat, routeDestination?.lng]);
-
-  useEffect(() => {
-    fitMapToPoints();
-  }, [points.map((point) => `${point.lat.toFixed(5)}:${point.lng.toFixed(5)}`).join('|')]);
-
-  return (
-    <div className="tsm-map-wrap" style={{ height }}>
-      {mapsLoaded && (
-        <GoogleMap
-          key={points.map((point) => `${point.lat.toFixed(5)}:${point.lng.toFixed(5)}`).join('|')}
-          mapContainerStyle={{ height: '100%', width: '100%' }}
-          center={center}
-          zoom={14}
-          options={{
-            disableDefaultUI: true,
-            zoomControl: true,
-            streetViewControl: false,
-            fullscreenControl: false,
-          }}
-          onLoad={handleMapLoad}
-        >
-          {directions && <DirectionsRenderer directions={directions} options={{ suppressMarkers: true }} />}
-          {stops.map((stop, i) => (
-            <MarkerF
-              key={stop.id || `${stop.name}-${i}`}
-              position={{ lat: stop.lat, lng: stop.lng }}
-              label={{ text: String(i + 1), color: '#ffffff', fontWeight: '700' }}
-              title={stop.name}
-            />
-          ))}
-          {guideLocation && (
-            <MarkerF
-              position={guideLocation}
-              icon={{
-                path: 0,
-                scale: 8,
-                fillColor: '#0d2f6e',
-                fillOpacity: 1,
-                strokeColor: '#ffffff',
-                strokeWeight: 3,
-              }}
-              title="Guide location"
-            />
-          )}
-        </GoogleMap>
-      )}
-    </div>
-  );
-};
-
 const TouristList: React.FC = () => {
   const history = useHistory();
   const { sessionId } = useParams<{ sessionId?: string }>();
@@ -196,6 +74,7 @@ const TouristList: React.FC = () => {
   const [chatText, setChatText] = useState('');
   const [sendingChat, setSendingChat] = useState(false);
   const chatUnsubRef = useRef<(() => void) | null>(null);
+  const liveCoordsRef = useRef<LiveLatLng | null>(null);
 
   const [session, setSession] = useState<TourSession | null>(null);
   const [loading, setLoading] = useState(Boolean(sessionId));
@@ -213,15 +92,8 @@ const TouristList: React.FC = () => {
   // ── Timer fix: state for current time, compute elapsed from startTime ──
   const [currentTime, setCurrentTime] = useState(Date.now());
 
-  // ── NEW: live location sharing refs ─────────────────────────────────────
-  // watchIdRef tracks the geolocation.watchPosition subscription so it can be
-  // cleared on cleanup. liveCoordsRef always holds the MOST RECENT fix from
-  // the watch — we don't write to Firestore on every GPS tick (that could be
-  // several times a second), instead a 5s interval reads whatever's in this
-  // ref and writes it once. liveIntervalRef is that interval's handle.
-  const watchIdRef = useRef<number | null>(null);
-  const liveCoordsRef = useRef<{ lat: number; lng: number } | null>(null);
-  const liveIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  // Live location sharing has been disabled here to avoid the periodic 5s
+  // refresh and map auto-focus behavior during active tours.
 
   // ── Subscribe to session if sessionId is provided ──────────
   useEffect(() => {
@@ -230,9 +102,8 @@ const TouristList: React.FC = () => {
       const unsub = subscribeSession(sessionId, (data) => {
         setSession(data);
         const currentStatus = data?.status ?? 'pending';
-        const listUnlocked = shouldShowTouristList(data);
         const isEndedLike = currentStatus === 'ended' || currentStatus === 'Cancelled';
-        setSessionActive(listUnlocked && currentStatus === 'active');
+        setSessionActive(currentStatus === 'active');
         setIsCompletedSession(isEndedLike);
         setLoading(false);
       });
@@ -270,8 +141,7 @@ const TouristList: React.FC = () => {
         const latest = { id: latestDoc.id, ...latestDoc.data() } as TourSession;
         setSession(latest);
         const isEndedLike = latest.status === 'ended' || latest.status === 'Cancelled';
-        const listUnlocked = shouldShowTouristList(latest);
-        setSessionActive(listUnlocked && latest.status === 'active');
+        setSessionActive(latest.status === 'active');
         setIsCompletedSession(isEndedLike);
       } catch (error) {
         console.error('Failed to load guide session:', error);
@@ -376,80 +246,6 @@ const TouristList: React.FC = () => {
       if (interval) clearInterval(interval);
     };
   }, [sessionActive, session?.startTime]);
-
-  // ── NEW: live location sharing ──────────────────────────────────────────
-  // While the session is active, watch the guide's GPS continuously (so we
-  // always have a fresh fix ready), but only WRITE to Firestore once every
-  // 5 seconds — writing on every watchPosition tick would be excessive and
-  // costly. The write goes onto the session doc itself as a `liveLocation`
-  // field so TourSession.tsx (which already subscribes to the whole
-  // session doc) picks it up automatically with no extra listener needed.
-  useEffect(() => {
-    if (!sessionActive || !session?.id) {
-      if (watchIdRef.current !== null) {
-        navigator.geolocation?.clearWatch(watchIdRef.current);
-        watchIdRef.current = null;
-      }
-      if (liveIntervalRef.current) {
-        clearInterval(liveIntervalRef.current);
-        liveIntervalRef.current = null;
-      }
-      liveCoordsRef.current = null;
-      return;
-    }
-
-    if (!navigator.geolocation) {
-      console.warn('[TouristList] Geolocation not supported — live location sharing disabled.');
-      return;
-    }
-
-    const activeSessionId = session.id;
-
-    const watchId = navigator.geolocation.watchPosition(
-      (pos) => {
-        liveCoordsRef.current = {
-          lat: pos.coords.latitude,
-          lng: pos.coords.longitude,
-        };
-      },
-      (err) => {
-        console.warn('[TouristList] Live location watch error:', err.message);
-      },
-      { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 }
-    );
-    watchIdRef.current = watchId;
-
-    const intervalId = setInterval(() => {
-      const coords = liveCoordsRef.current;
-      if (!coords) return;
-      setDoc(
-        doc(firestore, 'sessions', activeSessionId),
-        {
-          liveLocation: {
-            lat: coords.lat,
-            lng: coords.lng,
-            updatedAt: serverTimestamp(),
-          },
-        },
-        { merge: true }
-      ).catch((err) => {
-        console.warn('[TouristList] Failed to write live location:', err);
-      });
-    }, 5000);
-    liveIntervalRef.current = intervalId;
-
-    return () => {
-      if (watchIdRef.current !== null) {
-        navigator.geolocation.clearWatch(watchIdRef.current);
-        watchIdRef.current = null;
-      }
-      if (liveIntervalRef.current) {
-        clearInterval(liveIntervalRef.current);
-        liveIntervalRef.current = null;
-      }
-      liveCoordsRef.current = null;
-    };
-  }, [sessionActive, session?.id]);
 
   // ── Compute elapsed seconds from session.startTime (use currentTime and clamp >= 0)
   const elapsed = (session?.startTime && sessionActive)
@@ -560,12 +356,17 @@ const TouristList: React.FC = () => {
     chatUnsubRef.current?.();
   }, []);
 
-  const tourists = (session?.tourists ?? []).map((tourist) => sanitizeGuideVisibleTourist(tourist)).filter(Boolean) as Tourist[];
-  const filteredTourists = tourists.filter((tourist) =>
-    (tourist.name || '').toLowerCase().includes(searchText.toLowerCase()) ||
-    (tourist.email || '').toLowerCase().includes(searchText.toLowerCase())
-  );
-  const touristListUnlocked = session ? shouldShowTouristList(session) : false;
+  useEffect(() => {
+    liveCoordsRef.current = guideCoords ? { lat: guideCoords.latitude, lng: guideCoords.longitude } : null;
+  }, [guideCoords]);
+
+  const tourists = session?.tourists ?? [];
+  const filteredTourists = tourists.filter((tourist) => {
+    const name = tourist.name ?? '';
+    const email = tourist.email ?? '';
+    return name.toLowerCase().includes(searchText.toLowerCase()) ||
+      email.toLowerCase().includes(searchText.toLowerCase());
+  });
 
   const handleTouristClick = (tourist: Tourist) => {
     setSelectedTourist(tourist);
@@ -577,13 +378,18 @@ const TouristList: React.FC = () => {
     setChatId(null);
 
     if (session && currentUser) {
+      const touristId = tourist.uid?.trim();
+      if (!touristId) return;
+
       (async () => {
+        const guideName = session.guideName?.trim() || 'Tour Guide';
+        const touristName = tourist.name?.trim() || 'Tourist';
         const id = await getOrCreateChat({
           sessionId: session.id,
           guideId: currentUser.uid,
-          guideName: session.guideName || 'Tour Guide',
-          touristId: tourist.uid,
-          touristName: tourist.name,
+          guideName,
+          touristId,
+          touristName,
         });
         setChatId(id);
         chatUnsubRef.current = subscribeMessages(id, setChatMessages);
@@ -606,10 +412,12 @@ const TouristList: React.FC = () => {
         </IonToolbar>
       </IonHeader>
 
+      <OfflineBanner />
+
       <IonContent className="list-page-content">
 
         {/* ── BEFORE START: search bar first, stats card shows tourists + type of tour ── */}
-        {!sessionActive && touristListUnlocked && (
+        {!sessionActive && (
           <>
             <div className="search-container">
               <IonSearchbar
@@ -710,99 +518,96 @@ const TouristList: React.FC = () => {
 
         <IonCard className="tourist-page-card">
           <IonCardContent>
-            {!loading && session && !touristListUnlocked ? (
+            <div className={`tourist-table-header ${isEndedSession ? 'tourist-table-header--completed' : ''}`}>
+              <div className="header-col-id">#</div>
+              <div className="header-col-name">Name</div>
+              <div className="header-col-gender">Gender</div>
+              <div className="header-col-nationality">Nationality</div>
+              <div className="header-col-religion">Religion</div>
+              <div className="header-col-email">Email</div>
+              {isEndedSession && <div className="header-col-feedback">Feedback</div>}
+            </div>
+
+            {loading ? (
               <div className="no-results">
-                <p>Tourist list unlocks after the first QR check-in.</p>
+                <IonSpinner name="crescent" />
+                <p>Loading tour session…</p>
               </div>
             ) : (
-              <>
-                <div className={`tourist-table-header ${isEndedSession ? 'tourist-table-header--completed' : ''}`}>
-                  <div className="header-col-id">#</div>
-                  <div className="header-col-name">Name</div>
-                  <div className="header-col-email">Email</div>
-                  <div className="header-col-status">Status</div>
-                  {isEndedSession && <div className="header-col-feedback">Feedback</div>}
-                </div>
-
-                {loading ? (
-                  <div className="no-results">
-                    <IonSpinner name="crescent" />
-                    <p>Loading tour session…</p>
-                  </div>
-                ) : (
-                  <IonList className="tourist-page-list">
-                    {filteredTourists.length > 0 ? (
-                      filteredTourists.map((tourist, index) => (
-                        <IonItem
-                          key={`${tourist.uid}-${index}`}
-                          className={`tourist-page-row ${isEndedSession ? 'tourist-page-row--completed' : ''}`}
-                          lines="full"
-                          button
-                          onClick={() => handleTouristClick(tourist)}
-                        >
-                          <div className="row-col-id">{index + 1}</div>
-                          <div className="row-col-name">
-                            <IonAvatar className="tourist-avatar">
-                              <IonImg src={tourist.photoUrl || tourist.img || 'https://ionicframework.com/docs/img/demos/avatar.svg'} />
-                            </IonAvatar>
-                            <span className="tourist-name">
-                              {tourist.name}
-                              {currentUser?.uid === tourist.uid && ' (You)'}
-                            </span>
-                          </div>
-                          <div className="row-col-email">{tourist.email || '—'}</div>
-                          <div className={`row-col-status ${tourist.status === 'Checked-In' ? 'status-checked-in' : tourist.status === 'Cancelled' ? 'status-cancelled' : 'status-joined'}`}>
-                            {tourist.status || 'Joined'}
-                          </div>
-                          {isEndedSession && (
-                            <div className={`row-col-feedback ${reviewedTouristIds.has(tourist.uid) ? 'feedback-reviewed' : 'feedback-pending'}`}>
-                              {reviewedTouristIds.has(tourist.uid) ? (
-                                <IonButton
-                                  fill="clear"
-                                  size="small"
-                                  onClick={(event) => {
-                                    event.stopPropagation();
-                                    history.push(`/reviews/${session.id}?touristId=${encodeURIComponent(tourist.uid)}`);
-                                  }}
-                                >
-                                  View Feedback
-                                </IonButton>
-                              ) : 'Pending'}
-                            </div>
-                          )}
-                        </IonItem>
-                      ))
-                    ) : (
-                      <div className="no-results">
-                        <IonIcon icon={searchOutline} />
-                        <p>{sessionId ? 'No tourists have joined this tour yet.' : 'Generate a QR code first to track tourists.'}</p>
+              <IonList className="tourist-page-list">
+                {filteredTourists.length > 0 ? (
+                  filteredTourists.map((tourist, index) => (
+                    <IonItem
+                      key={`${tourist.uid}-${index}`}
+                      className={`tourist-page-row ${isEndedSession ? 'tourist-page-row--completed' : ''}`}
+                      lines="full"
+                      button
+                      onClick={() => handleTouristClick(tourist)}
+                    >
+                      <div className="row-col-id">{index + 1}</div>
+                      <div className="row-col-name">
+                        <IonAvatar className="tourist-avatar">
+                          <IonImg src="https://ionicframework.com/docs/img/demos/avatar.svg" />
+                        </IonAvatar>
+                        <span className="tourist-name">
+                          {tourist.name}
+                          {currentUser?.uid === tourist.uid && ' (You)'}
+                        </span>
                       </div>
-                    )}
-                  </IonList>
+                      <div className="row-col-gender">{tourist.gender || '—'}</div>
+                      <div className="row-col-nationality">{tourist.nationality || '—'}</div>
+                      <div className="row-col-religion">{tourist.religion || '—'}</div>
+                      <div className="row-col-email">{tourist.email ?? '—'}</div>
+                      {isEndedSession && (
+                        <div className={`row-col-feedback ${(tourist.uid ? reviewedTouristIds.has(tourist.uid) : false) ? 'feedback-reviewed' : 'feedback-pending'}`}>
+                          {tourist.uid && reviewedTouristIds.has(tourist.uid) ? (
+                            <IonButton
+                              fill="clear"
+                              size="small"
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                history.push(`/reviews/${session.id}?touristId=${encodeURIComponent(tourist.uid ?? '')}`);
+                              }}
+                            >
+                              View Feedback
+                            </IonButton>
+                          ) : 'Pending'}
+                        </div>
+                      )}
+                    </IonItem>
+                  ))
+                ) : (
+                  <div className="no-results">
+                    <IonIcon icon={searchOutline} />
+                    <p>{sessionId ? 'No tourists have joined this tour yet.' : 'Generate a QR code first to track tourists.'}</p>
+                                      <p>No tourists have joined this session yet.</p>
+                  </div>
                 )}
-              </>
+              </IonList>
             )}
           </IonCardContent>
         </IonCard>
 
-        {/* Session FAB */}
-        <div className="session-fab-wrap">
-          {sessionActive && (
-            <div className="session-timer-pill">
-              <IonIcon icon={timeOutline} />
-              <span>{formatTime(elapsed)}</span>
-            </div>
-          )}
+        {/* Session FAB - only show for pending or active sessions */}
+        {!isEndedSession && (
+          <div className="session-fab-wrap">
+            {sessionActive && (
+              <div className="session-timer-pill">
+                <IonIcon icon={timeOutline} />
+                <span>{formatTime(elapsed)}</span>
+              </div>
+            )}
 
-          <button
-            className={`session-fab ${sessionActive ? 'session-fab--end' : 'session-fab--start'}`}
-            onClick={sessionActive ? handleEnd : handleStart}
-            disabled={!session || loading || isCompletedSession}
-          >
-            <IonIcon icon={sessionActive ? stopOutline : playOutline} />
-            <span>{isCompletedSession ? 'Completed' : sessionActive ? 'End Session' : 'Start Session'}</span>
-          </button>
-        </div>
+            <button
+              className={`session-fab ${sessionActive ? 'session-fab--end' : 'session-fab--start'}`}
+              onClick={sessionActive ? handleEnd : handleStart}
+              disabled={!session || loading || isCompletedSession}
+            >
+              <IonIcon icon={sessionActive ? stopOutline : playOutline} />
+              <span>{isCompletedSession ? 'Completed' : sessionActive ? 'End' : 'Start'}</span>
+            </button>
+          </div>
+        )}
       </IonContent>
 
       {/* Tourist Details Modal */}
@@ -823,7 +628,7 @@ const TouristList: React.FC = () => {
 
             <div className="detail-avatar-container">
               <IonAvatar className="detail-avatar">
-                <IonImg src={selectedTourist.photoUrl || selectedTourist.img || 'https://ionicframework.com/docs/img/demos/avatar.svg'} />
+                <IonImg src="https://ionicframework.com/docs/img/demos/avatar.svg" />
               </IonAvatar>
               <h2>{selectedTourist.name}</h2>
             </div>
@@ -844,10 +649,45 @@ const TouristList: React.FC = () => {
                 </div>
               </div>
               <div className="detail-info-item">
-                <IonIcon icon={checkmarkCircleOutline} />
+                <IonIcon icon={walkOutline} />
                 <div className="detail-info-text">
-                  <span className="detail-label">Status</span>
-                  <span className="detail-value">{selectedTourist.status || 'Joined'}</span>
+                  <span className="detail-label">Age</span>
+                  <span className="detail-value">{selectedTourist.age !== undefined && selectedTourist.age !== '' ? selectedTourist.age : '—'}</span>
+                </div>
+              </div>
+              <div className="detail-info-item">
+                <IonIcon icon={walkOutline} />
+                <div className="detail-info-text">
+                  <span className="detail-label">Birth Date</span>
+                  <span className="detail-value">{selectedTourist.dateOfBirth || '—'}</span>
+                </div>
+              </div>
+              <div className="detail-info-item">
+                <IonIcon icon={walkOutline} />
+                <div className="detail-info-text">
+                  <span className="detail-label">Gender</span>
+                  <span className="detail-value">{selectedTourist.gender || '—'}</span>
+                </div>
+              </div>
+              <div className="detail-info-item">
+                <IonIcon icon={walkOutline} />
+                <div className="detail-info-text">
+                  <span className="detail-label">Nationality</span>
+                  <span className="detail-value">{selectedTourist.nationality || '—'}</span>
+                </div>
+              </div>
+              <div className="detail-info-item">
+                <IonIcon icon={walkOutline} />
+                <div className="detail-info-text">
+                  <span className="detail-label">Religion</span>
+                  <span className="detail-value">{selectedTourist.religion || '—'}</span>
+                </div>
+              </div>
+              <div className="detail-info-item">
+                <IonIcon icon={walkOutline} />
+                <div className="detail-info-text">
+                  <span className="detail-label">Address</span>
+                  <span className="detail-value">{selectedTourist.address || '—'}</span>
                 </div>
               </div>
               <div className="detail-info-item">

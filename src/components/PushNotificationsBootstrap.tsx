@@ -16,6 +16,7 @@ import { Capacitor } from '@capacitor/core';
 import { PushNotifications } from '@capacitor/push-notifications';
 import { getToken, onMessage } from 'firebase/messaging';
 import { useAuth } from '../context/AuthContext';
+import { usePermissions } from '../context/PermissionsContext';
 import { messagingPromise } from '../firebase';
 import { saveFcmToken } from '../services/pushNotificationsService';
 
@@ -23,11 +24,13 @@ const VAPID_KEY = import.meta.env.VITE_FIREBASE_VAPID_KEY as string | undefined;
 
 const PushNotificationsBootstrap: React.FC = () => {
   const { user } = useAuth();
+  const { isGranted } = usePermissions();
   const registeredForUidRef = useRef<string | null>(null);
 
   // ── Register + save token once per login ──────────────────────────────
   useEffect(() => {
     if (!user?.uid) return;
+    if (!isGranted('notifications')) return;
     if (registeredForUidRef.current === user.uid) return;
 
     // Android/iOS must use Capacitor's native FCM registration. Previously
@@ -106,6 +109,7 @@ const PushNotificationsBootstrap: React.FC = () => {
   // own notification.
   useEffect(() => {
     if (Capacitor.isNativePlatform()) return;
+    if (!isGranted('notifications')) return;
 
     let unsubscribe: (() => void) | undefined;
     (async () => {

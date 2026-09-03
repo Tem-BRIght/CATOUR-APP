@@ -7,7 +7,7 @@
  */
 
 import { onCall, HttpsError } from 'firebase-functions/v2/https';
-import { onDocumentCreated } from 'firebase-functions/v2/firestore';
+import { onDocumentCreated, onDocumentUpdated } from 'firebase-functions/v2/firestore';
 import { onSchedule } from 'firebase-functions/v2/scheduler';
 import { defineSecret } from 'firebase-functions/params';
 import * as logger from 'firebase-functions/logger';
@@ -22,16 +22,10 @@ const GROQ_API_ENDPOINT_SOURCE = process.env.GROQ_API_ENDPOINT ? 'env' : 'defaul
 const DEFAULT_MODEL = process.env.GROQ_MODEL?.trim() || 'llama-3.3-70b-versatile';
 const FALLBACK_MODELS = [
   'llama-3.1-8b-instant',
-<<<<<<< HEAD
-  'llama-3.2-3b-preview',
-  'llama-3.2-1b-preview',
-  'qwen-2.5-32b',
-=======
   'llama3-70b-8192',
   'llama3-8b-8192',
   'gemma2-9b-it',
   'mixtral-8x7b-32768',
->>>>>>> origin/main
 ];
 const MAX_TOKENS_CAP = 1024;
 const ALLOWED_ROLES = new Set(['system', 'user', 'assistant']);
@@ -42,6 +36,63 @@ if (getApps().length === 0) {
 
 const firestore = getFirestore();
 const messaging = getMessaging();
+
+// ── Shared admin permission helpers ─────────────────────────────────────────
+// DRY: reused by setEmailVerified, deleteUserAccount, getUserAuth, and
+// the new createUserByAdmin callable.
+
+type AdminRole = 'admin' | 'super-admin';
+
+/**
+ * Verify that the caller has an admin or super-admin role in the `admins`
+ * collection.  Returns the role string on success.
+ *
+ * Lookup order:
+ *   1. UID-based document  (`admins/{callerUid}`)
+ *   2. Email-based query   (for legacy docs created without UID key)
+ */
+async function requireAdminRole(
+  callerUid: string,
+  callerEmail: string,
+): Promise<AdminRole> {
+  let role = '';
+  const adminDocRef = firestore.collection('admins').doc(callerUid);
+  const adminSnap = await adminDocRef.get();
+  if (adminSnap.exists) {
+    role = (adminSnap.data() as any)?.role || '';
+  } else if (callerEmail) {
+    const q = await firestore
+      .collection('admins')
+      .where('email', '==', callerEmail)
+      .limit(1)
+      .get();
+    if (!q.empty) {
+      role = (q.docs[0].data() as any)?.role || '';
+    }
+  }
+
+  if (!role) {
+    throw new HttpsError('permission-denied', 'No admin role found for this account.');
+  }
+  return role as AdminRole;
+}
+
+/** Shorthand for functions that only allow super-admins. */
+async function requireSuperAdmin(callerUid: string, callerEmail: string): Promise<void> {
+  const role = await requireAdminRole(callerUid, callerEmail);
+  if (role !== 'super-admin') {
+    throw new HttpsError('permission-denied', 'Only super-admins may perform this action.');
+  }
+}
+
+/** Shorthand for functions that allow admins and super-admins. */
+async function requireAdmin(callerUid: string, callerEmail: string): Promise<void> {
+  const role = await requireAdminRole(callerUid, callerEmail);
+  if (role !== 'admin' && role !== 'super-admin') {
+    throw new HttpsError('permission-denied', 'Only admins may perform this action.');
+  }
+}
+
 
 interface SendPushRequest {
   recipientUid: string;
@@ -114,6 +165,93 @@ export const sendPushNotification = onCall<SendPushRequest, Promise<SendPushResp
   }
 );
 
+interface CreateTourSessionSetRequest {
+  guideId: string;
+  guideName: string;
+  tourTypeId: string;
+  tourTypeName: string;
+  destinationIds: string[];
+  destinationNames: string[];
+  slots: Array<{
+    date: string;
+    startTime: string;
+    endTime: string;
+    maxSpots: number;
+  }>;
+}
+
+export const createTourSessionSet = onCall<
+  CreateTourSessionSetRequest,
+  Promise<{ setId: string }>
+>(
+  { region: 'us-central1', cors: true },
+  async (request) => {
+    if (!request.auth) {
+      throw new HttpsError('unauthenticated', 'You must be signed in.');
+    }
+
+    await requireAdminRole(request.auth.uid, request.auth.token.email || '');
+
+    const data = request.data;
+    if (!data?.guideId || !data.tourTypeId || !Array.isArray(data.slots) || data.slots.length === 0) {
+      throw new HttpsError('invalid-argument', 'Guide, tour type, and at least one slot are required.');
+    }
+
+    const invalidSlot = data.slots.find((slot) =>
+      !slot.date || !slot.startTime || !slot.endTime ||
+      !Number.isInteger(slot.maxSpots) || slot.maxSpots < 1
+    );
+    if (invalidSlot) {
+      throw new HttpsError('invalid-argument', 'Every slot must have a date, time, and positive capacity.');
+    }
+
+    const setRef = firestore.collection('tourSessionSets').doc();
+    const guideRef = firestore.collection('tourGuides').doc(data.guideId);
+    const batch = firestore.batch();
+    const now = FieldValue.serverTimestamp();
+
+    batch.set(guideRef, {
+      tourTypeIds: [data.tourTypeId],
+      assignedDestinationIds: Array.isArray(data.destinationIds) ? data.destinationIds : [],
+      assignedDestId: data.destinationIds?.[0] || '',
+      assignedDestName: data.destinationNames?.[0] || '',
+      updatedAt: now,
+    }, { merge: true });
+
+    batch.set(setRef, {
+      guideId: data.guideId,
+      guideName: data.guideName || 'Tour Guide',
+      tourTypeId: data.tourTypeId,
+      tourTypeName: data.tourTypeName || 'Tour',
+      destinationIds: Array.isArray(data.destinationIds) ? data.destinationIds : [],
+      destinationNames: Array.isArray(data.destinationNames) ? data.destinationNames : [],
+      status: 'published',
+      createdBy: request.auth.uid,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    data.slots.forEach((slot) => {
+      const slotRef = setRef.collection('slots').doc();
+      batch.set(slotRef, {
+        date: slot.date,
+        startTime: slot.startTime,
+        endTime: slot.endTime,
+        maxSpots: slot.maxSpots,
+        bookedCount: 0,
+        status: 'open',
+        setId: setRef.id,
+        createdAt: now,
+        updatedAt: now,
+      });
+    });
+
+    await batch.commit();
+    logger.info('[createTourSessionSet] created', { setId: setRef.id, guideId: data.guideId });
+    return { setId: setRef.id };
+  },
+);
+
 interface ChatMessageInput {
   role: 'system' | 'user' | 'assistant';
   content: string;
@@ -147,6 +285,30 @@ export const groqChat = onCall<GroqChatRequest, Promise<GroqChatResponse>>(
   async (request) => {
     if (!request.auth) {
       throw new HttpsError('unauthenticated', 'You must be signed in to use ALI.');
+    }
+
+    // ── Per-user rate limiting ────────────────────────────────────────────────
+    // Max 30 requests per hour per user. Uses a Firestore counter doc.
+    const uid = request.auth.uid;
+    const hourKey = new Date().toISOString().slice(0, 13); // e.g. "2026-09-02T04"
+    const rateLimitRef = firestore
+      .collection('aiRateLimits').doc(`${uid}_${hourKey}`);
+    try {
+      await firestore.runTransaction(async (tx) => {
+        const snap = await tx.get(rateLimitRef);
+        const count = snap.exists ? (snap.data()?.count || 0) : 0;
+        if (count >= 30) {
+          throw new HttpsError(
+            'resource-exhausted',
+            'You have reached the hourly limit for AI messages. Please try again later.',
+          );
+        }
+        tx.set(rateLimitRef, { count: count + 1, uid, hourKey }, { merge: true });
+      });
+    } catch (err) {
+      if (err instanceof HttpsError) throw err;
+      // If Firestore is unreachable, allow the request (fail open)
+      logger.warn('[groqChat] rate-limit check failed, allowing request', { err, uid });
     }
 
     const data = request.data;
@@ -224,25 +386,11 @@ export const groqChat = onCall<GroqChatRequest, Promise<GroqChatResponse>>(
         }
 
         const json = await response.json();
-<<<<<<< HEAD
-        const choice = json.choices?.[0];
-        const reply: string | undefined = choice?.message?.content || choice?.message?.reasoning_content || choice?.text;
-        if (!reply?.trim()) {
-          logger.warn('[groqChat] Groq model returned empty content, trying fallback model if available', { model, uid: request.auth.uid });
-          lastError = new Error(`Groq model ${model} returned an empty response.`);
-          if (model !== modelCandidates[modelCandidates.length - 1]) {
-            continue;
-          }
-          throw new HttpsError('internal', 'AI service returned an empty response.');
-        }
-        return { reply: reply.trim() };
-=======
-        const reply: string | undefined = json.choices?.[0]?.message?.content;
-        if (!reply?.trim()) {
+        const reply: string = json.choices?.[0]?.message?.content || '';
+        if (!reply.trim()) {
           throw new HttpsError('internal', 'AI service returned an empty response.');
         }
         return { reply };
->>>>>>> origin/main
       } catch (err) {
         lastError = err instanceof Error ? err : new Error(String(err));
         if (err instanceof HttpsError && err.code === 'internal') {
@@ -375,34 +523,8 @@ export const setEmailVerified = onCall<{ targetUid: string; verified: boolean },
       throw new HttpsError('unauthenticated', 'You must be signed in.');
     }
 
-    const callerUid = request.auth.uid;
-    // Only allow super-admins to toggle the Auth emailVerified flag.
-    // Check the `admins` collection (primary path). Fall back to an email
-    // lookup if the UID-based doc is missing (mirrors AuthService behavior).
-    try {
-      let role = '';
-      const adminDocRef = firestore.collection('admins').doc(callerUid);
-      const adminSnap = await adminDocRef.get();
-      if (adminSnap.exists) {
-        role = (adminSnap.data() as any)?.role || '';
-      } else {
-        const callerEmail = (request.auth.token && (request.auth.token as any).email) || '';
-        if (callerEmail) {
-          const q = await firestore.collection('admins').where('email', '==', callerEmail).limit(1).get();
-          if (!q.empty) {
-            role = (q.docs[0].data() as any)?.role || '';
-            // Optionally auto-migrate the doc to UID path is omitted here.
-          }
-        }
-      }
-
-      if (role !== 'super-admin') {
-        throw new HttpsError('permission-denied', 'Only super-admins may change email verification status.');
-      }
-    } catch (err) {
-      if (err instanceof HttpsError) throw err;
-      throw new HttpsError('internal', 'Failed to verify caller permissions.');
-    }
+    const callerEmail = (request.auth.token && (request.auth.token as any).email) || '';
+    await requireSuperAdmin(request.auth.uid, callerEmail);
 
     const data = request.data as any || {};
     const targetUid = data.targetUid;
@@ -434,30 +556,8 @@ export const deleteUserAccount = onCall<{ targetUid: string }, Promise<{ success
       throw new HttpsError('unauthenticated', 'You must be signed in.');
     }
 
-    const callerUid = request.auth.uid;
-    try {
-      let role = '';
-      const adminDocRef = firestore.collection('admins').doc(callerUid);
-      const adminSnap = await adminDocRef.get();
-      if (adminSnap.exists) {
-        role = (adminSnap.data() as any)?.role || '';
-      } else {
-        const callerEmail = (request.auth.token && (request.auth.token as any).email) || '';
-        if (callerEmail) {
-          const q = await firestore.collection('admins').where('email', '==', callerEmail).limit(1).get();
-          if (!q.empty) {
-            role = (q.docs[0].data() as any)?.role || '';
-          }
-        }
-      }
-
-      if (role !== 'super-admin' && role !== 'admin') {
-        throw new HttpsError('permission-denied', 'Only admins may delete user accounts.');
-      }
-    } catch (err) {
-      if (err instanceof HttpsError) throw err;
-      throw new HttpsError('internal', 'Failed to verify caller permissions.');
-    }
+    const callerEmail = (request.auth.token && (request.auth.token as any).email) || '';
+    await requireAdmin(request.auth.uid, callerEmail);
 
     const targetUid = request.data?.targetUid?.trim();
     if (!targetUid) {
@@ -503,6 +603,106 @@ export const checkEmailRegistered = onCall<{ email: string }, Promise<{ register
   }
 );
 
+// ── Admin: create user (Firebase Auth + Firestore doc) ────────────────────
+// The admin panel's "Add User" button previously only wrote a Firestore doc
+// with addDoc(), giving it a random ID instead of the Firebase Auth UID.
+// This callable creates BOTH the Auth user and the Firestore document keyed
+// by the Auth UID so the user can actually log in.
+
+interface CreateUserByAdminRequest {
+  email: string;
+  password: string;
+  firstname: string;
+  surname: string;
+  suffix?: string;
+  nickname?: string;
+  address?: string;
+  gender?: string;
+  dateOfBirth?: string;
+  nationality?: string;
+  religion?: string;
+  emailVerified?: boolean;
+}
+
+export const createUserByAdmin = onCall<
+  CreateUserByAdminRequest,
+  Promise<{ uid: string }>
+>(
+  { region: 'us-central1', cors: true },
+  async (request) => {
+    if (!request.auth) {
+      throw new HttpsError('unauthenticated', 'You must be signed in.');
+    }
+
+    const callerEmail = (request.auth.token && (request.auth.token as any).email) || '';
+    await requireSuperAdmin(request.auth.uid, callerEmail);
+
+    const d = request.data || {};
+    const email = d.email?.trim();
+    const password = d.password?.trim();
+    const firstname = d.firstname?.trim();
+    const surname = d.surname?.trim();
+
+    if (!email) throw new HttpsError('invalid-argument', 'Email is required.');
+    if (!password || password.length < 6) {
+      throw new HttpsError('invalid-argument', 'Password must be at least 6 characters.');
+    }
+    if (!firstname) throw new HttpsError('invalid-argument', 'First name is required.');
+    if (!surname) throw new HttpsError('invalid-argument', 'Surname is required.');
+
+    // 1. Create Firebase Auth user
+    let uid: string;
+    try {
+      const userRecord = await getAuth().createUser({
+        email,
+        password,
+        emailVerified: !!d.emailVerified,
+        displayName: `${firstname} ${surname}`,
+      });
+      uid = userRecord.uid;
+    } catch (err: any) {
+      if (err.code === 'auth/email-already-exists') {
+        throw new HttpsError('already-exists', 'A user with this email already exists.');
+      }
+      logger.error('[createUserByAdmin] Auth creation failed', { err, email });
+      throw new HttpsError('internal', 'Failed to create Firebase Auth user.');
+    }
+
+    // 2. Create Firestore document keyed by Auth UID
+    try {
+      const isFullyRegistered = !!(
+        firstname && surname && email && d.address?.trim() &&
+        d.gender?.trim() && d.dateOfBirth?.trim() &&
+        d.nationality?.trim() && d.religion?.trim()
+      );
+
+      await firestore.collection('users').doc(uid).set({
+        name: { firstname, surname, suffix: d.suffix || '' },
+        nickname: d.nickname || firstname,
+        email,
+        address: d.address?.trim() || '',
+        gender: d.gender || '',
+        dateOfBirth: d.dateOfBirth || '',
+        nationality: d.nationality || '',
+        religion: d.religion || '',
+        img: null,
+        isFullyRegistered,
+        isGoogleUser: false,
+        emailVerified: !!d.emailVerified,
+        createdAt: new Date().toISOString(),
+      });
+    } catch (err) {
+      // Auth user was created but Firestore write failed — clean up
+      logger.error('[createUserByAdmin] Firestore write failed', { err, uid });
+      await getAuth().deleteUser(uid).catch(() => undefined);
+      throw new HttpsError('internal', 'Failed to create user profile. Auth user was rolled back.');
+    }
+
+    logger.info('[createUserByAdmin] created', { uid, email });
+    return { uid };
+  }
+);
+
 export const getUserAuth = onCall<{ targetUid: string }, Promise<{ emailVerified: boolean }>>(
   { region: 'us-central1', cors: true },
   async (request) => {
@@ -510,31 +710,8 @@ export const getUserAuth = onCall<{ targetUid: string }, Promise<{ emailVerified
       throw new HttpsError('unauthenticated', 'You must be signed in.');
     }
 
-    const callerUid = request.auth.uid;
-    // Allow admins and super-admins to read Auth user status.
-    try {
-      let role = '';
-      const adminDocRef = firestore.collection('admins').doc(callerUid);
-      const adminSnap = await adminDocRef.get();
-      if (adminSnap.exists) {
-        role = (adminSnap.data() as any)?.role || '';
-      } else {
-        const callerEmail = (request.auth.token && (request.auth.token as any).email) || '';
-        if (callerEmail) {
-          const q = await firestore.collection('admins').where('email', '==', callerEmail).limit(1).get();
-          if (!q.empty) {
-            role = (q.docs[0].data() as any)?.role || '';
-          }
-        }
-      }
-
-      if (role !== 'super-admin' && role !== 'admin') {
-        throw new HttpsError('permission-denied', 'Only admins may read user Auth status.');
-      }
-    } catch (err) {
-      if (err instanceof HttpsError) throw err;
-      throw new HttpsError('internal', 'Failed to verify caller permissions.');
-    }
+    const callerEmail = (request.auth.token && (request.auth.token as any).email) || '';
+    await requireAdmin(request.auth.uid, callerEmail);
 
     const data = request.data as any || {};
     const targetUid = data.targetUid;
@@ -581,6 +758,170 @@ export const permanentlyDeleteScheduledUsers = onSchedule(
       } catch (err: any) {
         logger.error('[permanentlyDeleteScheduledUsers] failed', { uid, err });
       }
+    }
+  }
+);
+
+// ── Cleanup stale sessionSlotLocks (> 7 days old) ─────────────────────────
+export const cleanupStaleSlotLocks = onSchedule(
+  'every 24 hours',
+  async () => {
+    const cutoff = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+    const stale = await firestore.collection('sessionSlotLocks')
+      .where('createdAt', '<=', cutoff)
+      .limit(100)
+      .get();
+
+    if (stale.empty) {
+      logger.info('[cleanupStaleSlotLocks] no stale locks found');
+      return;
+    }
+
+    const batch = firestore.batch();
+    stale.docs.forEach((doc) => batch.delete(doc.ref));
+    await batch.commit();
+    logger.info('[cleanupStaleSlotLocks] deleted', { count: stale.size });
+  }
+);
+
+// ── Cleanup old activity log entries (> 90 days old) ───────────────────────
+export const cleanupOldActivityLogs = onSchedule(
+  'every 24 hours',
+  async () => {
+    const cutoff = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000);
+    const old = await firestore.collection('activityLog')
+      .where('timestamp', '<=', cutoff)
+      .limit(100)
+      .get();
+
+    if (old.empty) return;
+
+    const batch = firestore.batch();
+    old.docs.forEach((doc) => batch.delete(doc.ref));
+    await batch.commit();
+    logger.info('[cleanupOldActivityLogs] deleted', { count: old.size });
+  }
+);
+
+// ── FCM Push: send push when a notification doc is created ─────────────────
+export const sendPushOnNotification = onDocumentCreated(
+  'notifications/{userId}/{notificationId}',
+  async (event) => {
+    const { userId, notificationId } = event.params;
+    const notif = event.data?.data();
+    if (!notif) return;
+
+    try {
+      // Fetch FCM tokens for this user
+      const tokensSnap = await firestore
+        .collection('users').doc(userId)
+        .collection('fcmTokens').get();
+
+      if (tokensSnap.empty) {
+        logger.info('[sendPushOnNotification] no FCM tokens for user', { userId });
+        return;
+      }
+
+      const tokens = tokensSnap.docs.map((d) => d.id);
+
+      const message = {
+        notification: {
+          title: notif.title || 'CATOur',
+          body: notif.message || '',
+        },
+        data: {
+          type: notif.type || '',
+          sessionId: notif.sessionId || '',
+          link: notif.link || '',
+          notificationId,
+        },
+        tokens,
+      };
+
+      const response = await getMessaging().sendEachForMulticast(message);
+      logger.info('[sendPushOnNotification] sent', {
+        userId,
+        notificationId,
+        successCount: response.successCount,
+        failureCount: response.failureCount,
+      });
+
+      // Clean up invalid tokens
+      if (response.failureCount > 0) {
+        const batch = firestore.batch();
+        response.responses.forEach((resp, idx) => {
+          if (!resp.success && resp.error?.code === 'messaging/invalid-registration-token') {
+            batch.delete(tokensSnap.docs[idx].ref);
+          }
+        });
+        await batch.commit();
+      }
+    } catch (err) {
+      logger.error('[sendPushOnNotification] failed', { userId, notificationId, err });
+    }
+  }
+);
+
+// ── FCM Push: notify tourists when session status changes ──────────────────
+export const sendPushOnSessionStatusChange = onDocumentUpdated(
+  'sessions/{sessionId}',
+  async (event) => {
+    const { sessionId } = event.params;
+    const before = event.data?.before.data();
+    const after = event.data?.after.data();
+    if (!before || !after) return;
+
+    const prevStatus = before.status;
+    const newStatus = after.status;
+    if (prevStatus === newStatus) return;
+
+    // Only notify on active and ended transitions
+    if (newStatus !== 'active' && newStatus !== 'ended') return;
+
+    const touristUids: string[] = Array.isArray(after.touristUids) ? after.touristUids : [];
+    if (touristUids.length === 0) return;
+
+    const destinationName = after.destinationName || 'Tour';
+    const title = newStatus === 'active' ? 'Tour Started' : 'Tour Ended';
+    const body = newStatus === 'active'
+      ? `The tour "${destinationName}" has started!`
+      : `The tour "${destinationName}" has ended.`;
+
+    try {
+      // Collect all FCM tokens for all tourists in the session
+      const tokenPromises = touristUids.map((uid) =>
+        firestore.collection('users').doc(uid).collection('fcmTokens').get()
+      );
+      const tokenSnaps = await Promise.all(tokenPromises);
+
+      const allTokens: string[] = [];
+      tokenSnaps.forEach((snap) => {
+        snap.docs.forEach((d) => allTokens.push(d.id));
+      });
+
+      if (allTokens.length === 0) return;
+
+      const message = {
+        notification: { title, body },
+        data: {
+          type: newStatus === 'active' ? 'session_started' : 'session_ended',
+          sessionId,
+          destinationName,
+        },
+        tokens: allTokens,
+      };
+
+      const response = await getMessaging().sendEachForMulticast(message);
+      logger.info('[sendPushOnSessionStatusChange] sent', {
+        sessionId,
+        newStatus,
+        touristCount: touristUids.length,
+        tokenCount: allTokens.length,
+        successCount: response.successCount,
+        failureCount: response.failureCount,
+      });
+    } catch (err) {
+      logger.error('[sendPushOnSessionStatusChange] failed', { sessionId, err });
     }
   }
 );

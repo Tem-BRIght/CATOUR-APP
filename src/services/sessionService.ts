@@ -26,7 +26,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 import {
-  collection, doc, getDoc, setDoc, updateDoc, deleteDoc, addDoc, arrayUnion,
+  collection, doc, documentId, getDoc, setDoc, updateDoc, deleteDoc, addDoc, arrayUnion,
   onSnapshot, serverTimestamp, Unsubscribe,
   query, where, getDocs, runTransaction,
   Timestamp,
@@ -34,27 +34,7 @@ import {
 import { firestore } from '../firebase';
 import { createNotification } from './notificationsService';
 import { getUserProfile } from './userProfileService';
-
-function isPermissionDeniedError(error: unknown): boolean {
-  if (!error) return false;
-
-  const code = typeof (error as any)?.code === 'string' ? (error as any).code.toLowerCase() : '';
-  const message = typeof (error as any)?.message === 'string' ? (error as any).message.toLowerCase() : '';
-
-  return code === 'permission-denied'
-    || message.includes('permission denied')
-    || message.includes('missing or insufficient permissions')
-    || message.includes('insufficient permissions');
-}
-
-function getCancelledUserIds(slot: any, uid?: string): string[] {
-  const ids = [
-    ...(Array.isArray(slot?.cancelledUserIds) ? slot.cancelledUserIds : []),
-    ...(Array.isArray(slot?.cancelledUids) ? slot.cancelledUids : []),
-  ];
-  if (uid) return ids.filter((id) => id === uid);
-  return ids;
-}
+import { isPermissionDeniedError } from './firebaseUtils';
 
 async function getSessionProfile(uid: string) {
   try {
@@ -66,14 +46,91 @@ async function getSessionProfile(uid: string) {
   }
 }
 
+/**
+ * batchGetSessionProfiles
+ * Fetches multiple user profiles in a single Firestore `in` query,
+ * avoiding the N+1 pattern of calling getSessionProfile() per tourist.
+ * Firestore limits `in` queries to 30 items, so this batches automatically.
+ * Returns a Map<uid, profile> for O(1) lookups.
+ */
+async function batchGetSessionProfiles(
+  uids: string[]
+): Promise<Map<string, any>> {
+  const uniqueUids = [...new Set(uids.filter(Boolean))];
+  if (uniqueUids.length === 0) return new Map();
+
+  const profileMap = new Map<string, any>();
+
+  // Firestore `in` queries are limited to 30 items per batch
+  const BATCH_SIZE = 30;
+  for (let i = 0; i < uniqueUids.length; i += BATCH_SIZE) {
+    const batch = uniqueUids.slice(i, i + BATCH_SIZE);
+    try {
+      const snap = await getDocs(
+        query(collection(firestore, 'users'), where(documentId(), 'in', batch))
+      );
+      snap.docs.forEach((doc) => {
+        profileMap.set(doc.id, doc.data());
+      });
+    } catch (error) {
+      // If the batch query fails (e.g., permission denied), fall back to
+      // individual fetches for this batch so we still get whatever we can.
+      if (isPermissionDeniedError(error)) {
+        await Promise.all(
+          batch.map(async (uid) => {
+            const profile = await getSessionProfile(uid);
+            if (profile) profileMap.set(uid, profile);
+          })
+        );
+      } else {
+        throw error;
+      }
+    }
+  }
+
+  return profileMap;
+}
+
+// ── Offline cache for joined sessions (localStorage) ─────────────────────────
+const CACHE_KEY_JOINED_SESSIONS_PREFIX = 'catour:cache:sessions:joined:';
+const CACHE_MAX_AGE_MS = 24 * 60 * 60 * 1000; // 24 hours
+
+interface SessionCacheEnvelope {
+  data: TourSession[];
+  cachedAt: number;
+}
+
+function cacheJoinedSessions(uid: string, sessions: TourSession[]): void {
+  try {
+    const envelope: SessionCacheEnvelope = { data: sessions, cachedAt: Date.now() };
+    localStorage.setItem(`${CACHE_KEY_JOINED_SESSIONS_PREFIX}${uid}`, JSON.stringify(envelope));
+  } catch {
+    // localStorage full or unavailable — degrade silently
+  }
+}
+
+function getCachedJoinedSessions(uid: string): TourSession[] | null {
+  try {
+    const raw = localStorage.getItem(`${CACHE_KEY_JOINED_SESSIONS_PREFIX}${uid}`);
+    if (!raw) return null;
+    const envelope = JSON.parse(raw) as SessionCacheEnvelope;
+    if (Date.now() - envelope.cachedAt > CACHE_MAX_AGE_MS) return null;
+    return envelope.data;
+  } catch {
+    return null;
+  }
+}
+
 // ── Types ─────────────────────────────────────────────────────────────────────
 
 export interface Tourist {
-  uid: string;
-  name: string;
-  email: string;
-  joinedAt: string;
-  status?: 'Joined' | 'Checked-In' | 'Cancelled' | 'Pending' | 'Reviewed';
+  uid?: string;
+  name?: string;
+  email?: string;
+  joinedAt?: string;
+  createdAt?: string;
+  updatedAt?: string;
+  status?: 'Joined' | 'Checked-In' | 'Cancelled';
   cancelledAt?: string;
   cancelReason?: string;
   gender?: string;
@@ -83,8 +140,6 @@ export interface Tourist {
   address?: string;
   age?: number | string;
   birthMonth?: string;
-  photoUrl?: string;
-  img?: string;
 }
 
 export interface VisitedStop {
@@ -113,6 +168,9 @@ export interface TourGuideProfile {
 
 export interface TourSession {
   id: string;
+  setId?: string;
+  slotId?: string;
+  sourceSessionId?: string;
   destinationId: string;
   destinationName: string;
   itinerary?: string[];
@@ -124,6 +182,7 @@ export interface TourSession {
   guideProfile?: TourGuideProfile;
   startTime: string;        // ISO string
   endTime?: string;
+  slotKey?: string;         // ← deterministic key: guideId::date::startTime (used for preventing duplicate sessions)
   tourists: Tourist[];
   // Mirrors tourists[].map(t => t.uid) as a flat string array. Firestore
   // can't do `array-contains` on an object field looking for a matching
@@ -153,7 +212,7 @@ async function enrichGuideProfile(session: TourSession): Promise<TourSession> {
 
   try {
     const guideSnap = await getDoc(doc(firestore, 'tourGuides', session.guideId));
-    if (guideSnap && guideSnap.exists && guideSnap.exists()) {
+    if (guideSnap.exists()) {
       const guideProfile = guideSnap.data() as TourGuideProfile;
       session.guideProfile = guideProfile;
       session.guidePhotoUrl = guideProfile.photoUrl || guideProfile.img || session.guidePhotoUrl;
@@ -196,6 +255,8 @@ export async function generateSequentialTourId(): Promise<string> {
   return `TOUR-${year}-${firstGroup}-${secondGroup}`;
 }
 
+// ── Slot key generation ─────────────────────────────────────────────────────
+
 export function buildSessionSlotKey(guideId: string, date: string, startTime: string): string {
   return `${guideId}::${date}::${startTime}`.trim().toLowerCase();
 }
@@ -220,17 +281,19 @@ export function resolveSessionForGuideSlot(
     if (directMatch) return directMatch;
   }
 
-  if (slot.date && slot.startTime) {
-    const expectedSlotKey = buildSessionSlotKey(guideId, slot.date, slot.startTime);
-    const exactMatch = sessions.find((session) => {
-      if (session.guideId !== guideId) return false;
-      if (session.rawStatus === 'Cancelled') return false;
-      return (session.slotKey || '').trim().toLowerCase() === expectedSlotKey;
-    });
-    if (exactMatch) return exactMatch;
-  }
+  const expectedSlotKey = slot.date && slot.startTime
+    ? buildSessionSlotKey(guideId, slot.date, slot.startTime)
+    : slot.slotKey?.trim().toLowerCase() || '';
 
-  return null;
+  if (!expectedSlotKey) return null;
+
+  const exactMatch = sessions.find((session) => {
+    if (session.guideId !== guideId) return false;
+    if (session.rawStatus === 'Cancelled') return false;
+    return (session.slotKey || '').trim().toLowerCase() === expectedSlotKey;
+  });
+
+  return exactMatch || null;
 }
 
 // ── Write operations ─────────────────────────────────────────────────────────
@@ -280,11 +343,10 @@ export async function createSession(params: {
  * availability slot — using the slot's REAL date + startTime/endTime
  * instead of just a bare date (which was defaulting to midnight before).
  *
- * CHANGED: previously the doc ID itself was derived from
- * (guideId + date + startTime) via buildSlotSessionId(), so "does a session
- * already exist for this slot" was just a doc-ID lookup. Now that IDs are
- * sequential TOUR-YYYY-####-#### codes, that same slot-uniqueness check is
- * done with a Firestore query on (guideId, startTime) instead.
+ * ATOMIC FIX: Uses a sessionSlotLocks/{slotKey} document + Firestore transaction
+ * to prevent race conditions where two concurrent QR generations (same guide, same slot)
+ * could create two separate session documents. The slot key is deterministic
+ * (guideId::date::startTime), so only ONE session ever exists per slot.
  *
  * This is what GenerateQR.tsx calls instead of createSession().
  */
@@ -310,6 +372,7 @@ export async function getOrCreateSessionForSlot(params: {
   const startISO = startDate.toISOString();
   const endISO = endDate.toISOString();
   const slotKey = buildSessionSlotKey(guideId, date, startTime);
+  const generatedSessionId = await generateSequentialTourId();
 
   const slotLockRef = doc(firestore, 'sessionSlotLocks', slotKey);
 
@@ -321,23 +384,36 @@ export async function getOrCreateSessionForSlot(params: {
         const existingRef = doc(firestore, 'sessions', lockedSessionId);
         const existingSnap = await transaction.get(existingRef);
         if (existingSnap.exists()) {
-          return { id: existingSnap.id, ...existingSnap.data() } as TourSession;
+          const existingData = existingSnap.data() as TourSession;
+          const existingTourists = Array.isArray(existingData.tourists) ? existingData.tourists : [];
+          const existingUids = Array.isArray(existingData.touristUids) ? existingData.touristUids : [];
+          const hasActiveTourist = !!initialTourist?.uid && existingTourists.some(
+            (tourist) => tourist.uid === initialTourist.uid && tourist.status !== 'Cancelled'
+          );
+
+          if (initialTourist?.uid && !hasActiveTourist) {
+            const remainingTourists = existingTourists.filter((tourist) => tourist.uid !== initialTourist.uid);
+            const remainingUids = existingUids.filter((uid) => uid !== initialTourist.uid);
+            const tourist = { ...initialTourist, status: 'Joined' as const };
+            transaction.update(existingRef, {
+              tourists: [...remainingTourists, tourist],
+              touristUids: [...remainingUids, initialTourist.uid],
+              cancelledUids: (existingData.cancelledUids || []).filter((uid) => uid !== initialTourist.uid),
+            });
+            return {
+              ...existingData,
+              id: existingSnap.id,
+              tourists: [...remainingTourists, tourist],
+              touristUids: [...remainingUids, initialTourist.uid],
+            } as TourSession;
+          }
+
+          return { ...existingData, id: existingSnap.id } as TourSession;
         }
       }
     }
 
-    const counterRef = counterDoc(new Date().getFullYear());
-    const counterSnap = await transaction.get(counterRef);
-    const currentCount = counterSnap.exists() ? (counterSnap.data().count as number) || 0 : 0;
-    const nextNumber = currentCount + 1;
-    transaction.set(counterRef, { count: nextNumber }, { merge: true });
-
-    const padded = String(nextNumber).padStart(8, '0');
-    const firstGroup = padded.slice(0, 4);
-    const secondGroup = padded.slice(4);
-    const nextId = `TOUR-${new Date().getFullYear()}-${firstGroup}-${secondGroup}`;
-
-    const ref = sessionDoc(nextId);
+    const ref = sessionDoc(generatedSessionId);
     const sessionData = {
       destinationId,
       destinationName,
@@ -356,11 +432,11 @@ export async function getOrCreateSessionForSlot(params: {
     };
 
     transaction.set(ref, sessionData);
-    transaction.set(slotLockRef, { sessionId: nextId, guideId, date, startTime, createdAt: serverTimestamp() }, { merge: true });
-    return { id: nextId, ...sessionData } as TourSession;
+    transaction.set(slotLockRef, { sessionId: generatedSessionId, guideId, date, startTime, createdAt: serverTimestamp() }, { merge: true });
+    return { id: generatedSessionId, ...sessionData } as TourSession;
   });
 
-  if (initialTourist) {
+  if (initialTourist && initialTourist.uid) {
     const hasActiveInitialTourist = Array.isArray(existingSession.tourists)
       ? existingSession.tourists.some((tourist) => tourist.uid === initialTourist.uid && tourist.status !== 'Cancelled')
       : Array.isArray(existingSession.touristUids) && existingSession.touristUids.includes(initialTourist.uid);
@@ -373,6 +449,72 @@ export async function getOrCreateSessionForSlot(params: {
 
   void upsertBookingRecord(existingSession);
   return existingSession;
+}
+
+export async function getOrCreateSessionForSessionSetSlot(params: {
+  setId: string;
+  slotId: string;
+  initialTourist?: Tourist;
+}): Promise<TourSession> {
+  const setRef = doc(firestore, 'tourSessionSets', params.setId);
+  const slotRef = doc(firestore, 'tourSessionSets', params.setId, 'slots', params.slotId);
+  const sessionRef = doc(firestore, 'sessions', `set-${params.setId}-${params.slotId}`);
+
+  return runTransaction(firestore, async (transaction) => {
+    const [setSnap, slotSnap, sessionSnap] = await Promise.all([
+      transaction.get(setRef),
+      transaction.get(slotRef),
+      transaction.get(sessionRef),
+    ]);
+    if (!setSnap.exists() || !slotSnap.exists()) throw new Error('Tour session set or slot not found');
+
+    const set = setSnap.data() as any;
+    const slot = slotSnap.data() as any;
+    const existing = sessionSnap.exists() ? sessionSnap.data() as TourSession : null;
+    const tourists = Array.isArray(existing?.tourists) ? existing.tourists : [];
+    const touristUids = Array.isArray(existing?.touristUids) ? existing.touristUids : [];
+    let nextTourists = tourists;
+    let nextUids = touristUids;
+
+    if (params.initialTourist?.uid && !tourists.some((tourist) =>
+      tourist.uid === params.initialTourist?.uid && tourist.status !== 'Cancelled'
+    )) {
+      nextTourists = [
+        ...tourists.filter((tourist) => tourist.uid !== params.initialTourist?.uid),
+        { ...params.initialTourist, status: 'Joined' as const },
+      ];
+      nextUids = [...new Set([...touristUids, params.initialTourist.uid])];
+    }
+
+    const start = new Date(`${slot.date}T${slot.startTime}:00`);
+    const end = new Date(`${slot.date}T${slot.endTime}:00`);
+    if (end <= start) end.setDate(end.getDate() + 1);
+    const session = {
+      id: sessionRef.id,
+      setId: params.setId,
+      slotId: params.slotId,
+      guideId: String(set.guideId || ''),
+      guideName: String(set.guideName || 'Tour Guide'),
+      destinationId: String(set.destinationIds?.[0] || ''),
+      destinationName: String(set.destinationNames?.[0] || 'Unknown'),
+      tourTypeId: String(set.tourTypeId || ''),
+      tourTypeName: String(set.tourTypeName || 'Tour'),
+      startTime: start.toISOString(),
+      endTime: end.toISOString(),
+      tourists: nextTourists,
+      touristUids: nextUids,
+      checkedInUids: existing?.checkedInUids || [],
+      status: existing?.status || 'pending',
+      createdAt: existing?.createdAt || new Date().toISOString(),
+    } as TourSession;
+
+    if (sessionSnap.exists()) transaction.update(sessionRef, {
+      tourists: nextTourists,
+      touristUids: nextUids,
+    });
+    else transaction.set(sessionRef, session);
+    return session;
+  });
 }
 
 /**
@@ -427,6 +569,7 @@ function mapSessionStatusToBookingStatus(
   status: TourSession['status']
 ): 'On-going' | 'Completed' | 'Cancelled' {
   if (status === 'ended') return 'Completed';
+  if (status === 'Cancelled') return 'Cancelled';
   return 'On-going'; // both 'pending' and 'active' show as On-going on the admin table
 }
 
@@ -460,7 +603,7 @@ export async function upsertBookingRecord(session: TourSession): Promise<void> {
         tourDate,
         startTime: session.startTime,
         endTime: session.endTime || '',
-        tourists: session.tourists?.length || 0,
+        tourists: (session.tourists || []).filter((tourist) => tourist.status !== 'Cancelled').length,
         status: mapSessionStatusToBookingStatus(session.status),
         cancelReason: session.cancelReason || '',
         cancelledAt: session.cancelledAt || '',
@@ -505,16 +648,21 @@ export function hydrateTouristProfile(
 
   const computedAge = tourist.age ?? profile?.age ?? getAgeFromBirthDate(birthDate);
 
+  // Handle name from different profile structures
+  const profileName = typeof profile?.name === 'string'
+    ? profile.name
+    : profile?.name?.firstname
+      ? `${profile.name.firstname} ${profile.name.surname || ''}`.trim()
+      : profile?.displayName || '';
+
   return {
     uid: tourist.uid || '',
-    name: tourist.name || profile?.name?.firstname || profile?.displayName || '',
+    name: tourist.name || profileName,
     email: tourist.email || profile?.email || '',
     joinedAt: tourist.joinedAt || new Date().toISOString(),
-    status: tourist.status || 'Joined',
-    ...(tourist.cancelledAt && { cancelledAt: tourist.cancelledAt }),
-    ...(tourist.cancelReason && { cancelReason: tourist.cancelReason }),
-    ...(tourist.photoUrl || profile?.photoUrl || profile?.img ? { photoUrl: tourist.photoUrl || profile?.photoUrl || profile?.img } : {}),
-    ...(tourist.img || profile?.img ? { img: tourist.img || profile?.img } : {}),
+    status: tourist.status,
+    cancelledAt: tourist.cancelledAt,
+    cancelReason: tourist.cancelReason,
     gender: tourist.gender || profile?.gender || '',
     nationality: tourist.nationality || profile?.nationality || '',
     religion: tourist.religion || profile?.religion || '',
@@ -525,95 +673,66 @@ export function hydrateTouristProfile(
   };
 }
 
-export function sanitizeGuideVisibleTourist(tourist: Partial<Tourist> | null | undefined): Partial<Tourist> | null {
-  if (!tourist) return null;
-
-  const sanitized: Partial<Tourist> = {
-    uid: tourist.uid || '',
-    name: tourist.name || '',
-    email: tourist.email || '',
-    joinedAt: tourist.joinedAt || new Date().toISOString(),
-    status: tourist.status,
-  };
-
-  if (tourist.photoUrl) sanitized.photoUrl = tourist.photoUrl;
-  if (tourist.img) sanitized.img = tourist.img;
-  if (tourist.cancelledAt) sanitized.cancelledAt = tourist.cancelledAt;
-  if (tourist.cancelReason) sanitized.cancelReason = tourist.cancelReason;
-
-  return sanitized;
-}
-
 export async function addTouristToSession(
   sessionId: string,
   tourist: Tourist
 ): Promise<Tourist[]> {
   const ref = sessionDoc(sessionId);
-  let snap = await getDoc(ref);
-
-  if (!snap || !snap.exists || !snap.exists()) {
-    const hydratedTourist = hydrateTouristProfile(tourist, null);
-    hydratedTourist.status = 'Joined';
-    const fallbackSession = {
-      id: sessionId,
-      destinationId: '',
-      destinationName: '',
-      guideId: '',
-      guideName: '',
-      startTime: new Date().toISOString(),
-      tourists: [hydratedTourist],
-      touristUids: [hydratedTourist.uid],
-      checkedInUids: [],
-      status: 'pending',
-      createdAt: new Date().toISOString(),
-    } as TourSession;
-    await setDoc(ref, fallbackSession, { merge: true });
-    snap = await getDoc(ref);
-  }
-
-  if (!snap || !snap.exists || !snap.exists()) throw new Error('Session not found');
+  const snap = await getDoc(ref);
+  if (!snap.exists()) throw new Error('Session not found');
 
   const data = snap.data() as TourSession;
-  const currentTourists: Tourist[] = data.tourists || [];
+  const currentTourists = data.tourists || [];
   const profile = tourist.uid ? await getSessionProfile(tourist.uid) : null;
   const hydratedTourist = hydrateTouristProfile(tourist, profile);
   hydratedTourist.status = 'Joined';
 
   // Guard against accidental duplicate writes from quick repeated taps or a
   // session-create + join-sync path that writes the same tourist twice.
-  const existingTourist = currentTourists.find((t) => t.uid === hydratedTourist.uid);
-  if (existingTourist && existingTourist.status !== 'Cancelled') {
-    const enriched = await Promise.all(currentTourists.map(async (t) => {
-      const profile = t.uid ? await getSessionProfile(t.uid) : null;
+  const existingTourist = [...currentTourists].reverse().find((t) => t.uid === hydratedTourist.uid);
+  const hasActiveTourist = !!existingTourist && existingTourist.status !== 'Cancelled';
+  if (hasActiveTourist) {
+    const staleCancelledUids = (data.cancelledUids || []).filter((uid) => uid !== hydratedTourist.uid);
+    if (staleCancelledUids.length !== (data.cancelledUids || []).length) {
+      await updateDoc(ref, {
+        cancelledUids: staleCancelledUids,
+      });
+    }
+
+    // Tourist already joined with active status — just return enriched list
+    const uids = currentTourists.map((t) => t.uid).filter(Boolean) as string[];
+    const profileMap = await batchGetSessionProfiles(uids);
+    return currentTourists.map((t) => {
+      const profile = t.uid ? profileMap.get(t.uid) ?? null : null;
       return hydrateTouristProfile(t, profile);
-    }));
-    return enriched;
+    });
   }
 
-  // A cancelled roster entry is retained for the admin audit trail. A fresh
-  // registration gets a new active roster entry and UID registration.
-  // Use arrayUnion so this is a single atomic server-side write instead of a
-  // client-side read-then-overwrite — two tourists joining at the same
-  // moment can no longer clobber each other's write. touristUids is kept in
-  // the same write so the two arrays never drift apart — it's what
-  // getUserJoinedSessions() queries against.
+  // Use a transaction to prevent duplicates — arrayUnion compares by serialized
+  // JSON, so two entries with the same uid but different field values would both
+  // be added. Instead, we read the current array, check for uid, and write back.
   try {
-    // Sanitize Tourist object: remove undefined fields to prevent Firestore arrayUnion error
-    const sanitized: Record<string, any> = {};
-    (Object.entries(hydratedTourist) as [string, any][]).forEach(([key, value]) => {
-      if (value !== undefined) {
-        sanitized[key] = value;
-      }
-    });
+    await runTransaction(firestore, async (transaction) => {
+      const freshSnap = await transaction.get(ref);
+      if (!freshSnap.exists()) throw new Error('Session not found');
+      const freshData = freshSnap.data() as TourSession;
+      const freshTourists: Tourist[] = freshData.tourists || [];
+      const freshUids: string[] = freshData.touristUids || [];
 
-    const update: Record<string, unknown> = {
-      tourists: arrayUnion(sanitized),
-      touristUids: arrayUnion(hydratedTourist.uid),
-    };
-    if (existingTourist?.status === 'Cancelled') {
-      update.cancelledUids = (data.cancelledUids || []).filter((uid) => uid !== hydratedTourist.uid);
-    }
-    await updateDoc(ref, update);
+      // Check if tourist already exists (active)
+      const alreadyExists = freshTourists.some((t) => t.uid === hydratedTourist.uid && t.status !== 'Cancelled');
+      if (alreadyExists) return; // Another write beat us — safe to skip
+
+      // Remove cancelled entry if re-joining
+      const filteredTourists = freshTourists.filter((t) => t.uid !== hydratedTourist.uid);
+      const filteredUids = freshUids.filter((uid) => uid !== hydratedTourist.uid);
+
+      transaction.update(ref, {
+        tourists: [...filteredTourists, hydratedTourist],
+        touristUids: [...filteredUids, hydratedTourist.uid],
+        cancelledUids: (freshData.cancelledUids || []).filter((uid) => uid !== hydratedTourist.uid),
+      });
+    });
   } catch (err: any) {
     // Surface permission errors loudly instead of failing silently — if your
     // Firestore rules only allow the guide (owner) to write to sessions/{id},
@@ -623,16 +742,15 @@ export async function addTouristToSession(
     throw err;
   }
 
-  const updatedTourists = [...currentTourists, hydratedTourist];
+  // Re-read to get the final state. If the document is temporarily unavailable,
+  // fall back to the in-memory list so the rejoin flow remains resilient.
+  const finalSnap = await getDoc(ref);
+  const finalData = finalSnap.exists() ? (finalSnap.data() as TourSession) : null;
+  const updatedTourists = finalData?.tourists || currentTourists;
   // Keep the admin booking row's tourist count current.
   void upsertBookingRecord({ ...data, id: sessionId, tourists: updatedTourists });
 
-  // Return enriched list with profiles hydrated
-  const enriched = await Promise.all(updatedTourists.map(async (t) => {
-    const profile = t.uid ? await getSessionProfile(t.uid) : null;
-    return hydrateTouristProfile(t, profile);
-  }));
-  return enriched;
+  return updatedTourists;
 }
 
 export async function checkInTouristToSession(
@@ -651,18 +769,36 @@ export async function checkInTouristToSession(
       throw new Error('This tour session is no longer active.');
     }
 
-    const sessionTourists = Array.isArray(session.tourists) ? session.tourists : [];
-    const activeRegistration = sessionTourists.find(
-      (tourist) => tourist.uid === userId && tourist.status !== 'Cancelled'
+    let sessionTourists = [...(session.tourists || [])];
+    let currentTourist = [...sessionTourists].reverse().find(
+      (tourist) => tourist.uid === userId
     );
+    let isActiveRegistration = !!currentTourist && currentTourist.status !== 'Cancelled';
 
-    // A raw UID in touristUids is not enough if the only matching roster entry is
-    // cancelled. That would allow a stale registration record to check in.
-    const isRegisteredByUid = Array.isArray(session.touristUids)
-      ? session.touristUids.includes(userId) && !!activeRegistration
-      : !!activeRegistration;
+    if (!Array.isArray(session.touristUids) || !session.touristUids.includes(userId)
+      || !isActiveRegistration) {
+      throw new Error('You are not registered for this tour session.');
+    }
 
-    if (!activeRegistration && !isRegisteredByUid) {
+    // Fallback: if tourist is in touristUids but not in tourists array (e.g., addTouristToSession
+    // failed silently due to Firestore rules), auto-add them here so QR scan works.
+    if (!currentTourist || !isActiveRegistration) {
+      const profile = await getSessionProfile(userId);
+      const hydratedTourist = hydrateTouristProfile(
+        { uid: userId, name: '', email: '', joinedAt: new Date().toISOString() },
+        profile
+      );
+      hydratedTourist.status = 'Joined';
+      sessionTourists.push(hydratedTourist);
+      currentTourist = hydratedTourist;
+      isActiveRegistration = true;
+      // Write the updated tourists back
+      transaction.update(ref, {
+        tourists: sessionTourists,
+      });
+    }
+
+    if (!isActiveRegistration) {
       throw new Error('You are not registered for this tour session.');
     }
 
@@ -676,7 +812,6 @@ export async function checkInTouristToSession(
       });
     }
   });
-
 }
 
 /**
@@ -689,6 +824,17 @@ export async function updateSessionStatus(
   reason?: string
 ): Promise<void> {
   const current = await getSession(sessionId);
+  if (!current) throw new Error('Session not found');
+
+  const validTransition = status === 'active'
+    ? current.status === 'pending' || current.status === 'active'
+    : status === 'ended'
+      ? current.status === 'active' || current.status === 'ended'
+      : current.status === 'pending' || current.status === 'Cancelled';
+  if (!validTransition) {
+    throw new Error(`Cannot change session status from ${current.status} to ${status}.`);
+  }
+
   const update: any = { status };
 
   if (status === 'active') {
@@ -743,12 +889,15 @@ export async function updateSessionStatus(
       ? `The tour "${updated.destinationName}" has started!`
       : `The tour "${updated.destinationName}" has ended.`;
 
-    await Promise.all(updated.tourists.map(tourist => createNotification({
-      userId: tourist.uid,
-      type: status === 'active' ? 'session_started' : 'session_ended',
+    const notificationUserIds = updated.tourists
+      .map((tourist) => tourist.uid)
+      .filter((uid): uid is string => !!uid);
+
+    await Promise.all(notificationUserIds.map((userId) => createNotification({
+      userId,
+      type: 'reserved',
       title,
       message,
-      sessionId: updated.id,
     })));
   }
 }
@@ -768,33 +917,6 @@ export async function cancelSession(sessionId: string, reason?: string): Promise
   await updateSessionStatus(sessionId, 'Cancelled', reason);
 }
 
-function resolveSessionRegistration(sessionId: string): {
-  actualSessionId: string;
-  userId?: string;
-  joinedAt?: string;
-} {
-  const firstCompositeIndex = sessionId.indexOf('__');
-  if (firstCompositeIndex <= 0) {
-    return { actualSessionId: sessionId };
-  }
-
-  const remainder = sessionId.slice(firstCompositeIndex + 2);
-  const secondCompositeIndex = remainder.indexOf('__');
-
-  if (secondCompositeIndex <= 0) {
-    return { actualSessionId: sessionId.slice(0, firstCompositeIndex) };
-  }
-
-  const registrationUserId = remainder.slice(0, secondCompositeIndex);
-  const registrationJoinedAt = remainder.slice(secondCompositeIndex + 2);
-
-  return {
-    actualSessionId: sessionId.slice(0, firstCompositeIndex),
-    userId: registrationUserId || undefined,
-    joinedAt: registrationJoinedAt || undefined,
-  };
-}
-
 export async function cancelJoinedSession(
   sessionId: string,
   userId: string,
@@ -803,137 +925,126 @@ export async function cancelJoinedSession(
   const trimmedReason = reason.trim();
   if (!trimmedReason) throw new Error('Please provide a valid reason for cancelling this tour.');
 
-  const resolved = resolveSessionRegistration(sessionId);
-  const actualSessionId = resolved.actualSessionId || sessionId;
+  // Guide-slot fallback IDs ("slot:guideId:date:startTime") don't correspond to
+  // a real Firestore session document — only update the guide's availabilitySlots.
+  if (sessionId.startsWith('slot:')) {
+    const parts = sessionId.split(':');
+    const guideId = parts[1];
+    if (!guideId) throw new Error('Invalid session reference.');
+
+    const guideRef = doc(firestore, 'tourGuides', guideId);
+    const guideSnap = await getDoc(guideRef);
+    if (!guideSnap.exists()) throw new Error('Tour guide not found');
+
+    const slots = Array.isArray(guideSnap.data().availabilitySlots)
+      ? [...guideSnap.data().availabilitySlots]
+      : [];
+    // Find the slot by matching guideId + date + startTime from the fallback ID.
+    const slotDate = parts[2] || '';
+    const slotStartTime = parts[3] || '';
+    const slotIndex = slots.findIndex((slot: any) =>
+      slot.date === slotDate && slot.startTime === slotStartTime
+    );
+    if (slotIndex < 0) throw new Error('The assigned tour slot could not be found.');
+
+    const slot = { ...slots[slotIndex] };
+    const previousBookedCount = Number(slot.bookedCount ?? slot.sessionCount ?? 0);
+    const previousSessionCount = Number(slot.sessionCount ?? previousBookedCount);
+    const hadSlotRegistration = (Array.isArray(slot.joinedUserIds) ? slot.joinedUserIds : [])
+      .includes(userId);
+    slot.joinedUserIds = (Array.isArray(slot.joinedUserIds) ? slot.joinedUserIds : [])
+      .filter((id: string) => id !== userId);
+    slot.bookedCount = Math.max(0, previousBookedCount - (hadSlotRegistration ? 1 : 0));
+    slot.sessionCount = Math.max(0, previousSessionCount - (hadSlotRegistration ? 1 : 0));
+    slots[slotIndex] = slot;
+
+    await updateDoc(guideRef, { availabilitySlots: slots });
+    return;
+  }
 
   await runTransaction(firestore, async (transaction) => {
-    let guideId = '';
-    let sessionDate = '';
-    let sessionStartTime = '';
-    let session: TourSession | null = null;
-    let sessionRef: any = null;
+    const sessionRef = sessionDoc(sessionId);
+    const sessionSnap = await transaction.get(sessionRef);
+    if (!sessionSnap.exists()) throw new Error('Session not found');
 
-    if (sessionId.startsWith('slot:')) {
-      const parts = sessionId.split(':');
-      guideId = parts[1] || '';
-      sessionDate = parts[2] || '';
-      sessionStartTime = parts[3] || '';
-    } else {
-      sessionRef = sessionDoc(actualSessionId);
-      const sessionSnap = await transaction.get(sessionRef);
-      if (sessionSnap.exists()) {
-        session = sessionSnap.data() as TourSession;
-        guideId = session.guideId;
-      }
-    }
-
-    const guideRef = guideId ? doc(firestore, 'tourGuides', guideId) : null;
-    if (session && session.status !== 'pending') {
+    const session = sessionSnap.data() as TourSession;
+    if (session.status !== 'pending') {
       throw new Error('This tour can only be cancelled before it starts.');
     }
-    const tourists = session?.tourists || [];
-    const registrationKey = resolved.joinedAt || null;
-    const activeRegistrations = tourists.filter((item) => item.uid === userId && item.status !== 'Cancelled');
-    const tourist = activeRegistrations.find((item) => !registrationKey || item.joinedAt === registrationKey)
-      || activeRegistrations[activeRegistrations.length - 1];
-    if (session && (!session.touristUids?.includes(userId) || !tourist)) {
+    const tourists = Array.isArray(session.tourists) ? session.tourists : [];
+    const tourist = [...tourists].reverse().find((item) => item.uid === userId && item.status !== 'Cancelled');
+    if (!session.touristUids?.includes(userId) || !tourist) {
       throw new Error('You are not joined to this tour.');
     }
-    if (session && (session.checkedInUids?.includes(userId) || tourist?.status === 'Checked-In')) {
+    if (session.checkedInUids?.includes(userId) || tourist.status === 'Checked-In') {
       throw new Error('This tour cannot be cancelled after check-in.');
     }
 
-    if (guideRef) {
-      const guideSnap = await transaction.get(guideRef);
-      if (guideSnap.exists()) {
-        const slots = Array.isArray(guideSnap.data().availabilitySlots)
-          ? [...guideSnap.data().availabilitySlots]
-          : [];
-        let slotIndex = -1;
-        if (session?.startTime) {
-          const sessionStart = new Date(session.startTime).getTime();
-          slotIndex = slots.findIndex((slot: any) =>
-            new Date(`${slot.date}T${slot.startTime}:00`).getTime() === sessionStart
-          );
-        }
-        if (slotIndex < 0 && sessionDate && sessionStartTime) {
-          slotIndex = slots.findIndex((slot: any) =>
-            slot.date === sessionDate && slot.startTime === sessionStartTime
-          );
-        }
-        if (slotIndex < 0) {
-          slotIndex = slots.findIndex((slot: any) =>
-            Array.isArray(slot.joinedUserIds) && slot.joinedUserIds.includes(userId)
-          );
-        }
-
-        if (slotIndex >= 0) {
-          const slot = { ...slots[slotIndex] };
-          const previousBookedCount = Number(slot.bookedCount ?? slot.sessionCount ?? 0);
-          const previousSessionCount = Number(slot.sessionCount ?? previousBookedCount);
-          const hadSlotRegistration = (Array.isArray(slot.joinedUserIds) ? slot.joinedUserIds : [])
-            .includes(userId);
-          const nextCancelledUids = Array.from(new Set([
-            ...(Array.isArray(slot.cancelledUids) ? slot.cancelledUids : []),
-            ...(Array.isArray(slot.cancelledUserIds) ? slot.cancelledUserIds : []),
-            userId,
-          ]));
-
-          slot.joinedUserIds = (Array.isArray(slot.joinedUserIds) ? slot.joinedUserIds : [])
-            .filter((id: string) => id !== userId);
-          slot.cancelledUids = nextCancelledUids;
-          slot.cancelledUserIds = nextCancelledUids;
-          slot.cancelReason = trimmedReason;
-          slot.cancelledAt = new Date().toISOString();
-          slot.bookedCount = Math.max(0, previousBookedCount - (hadSlotRegistration ? 1 : 0));
-          slot.sessionCount = Math.max(0, previousSessionCount - (hadSlotRegistration ? 1 : 0));
-          slots[slotIndex] = slot;
-          transaction.update(guideRef, { availabilitySlots: slots });
-        }
-      }
-    }
-
-    if (session && sessionRef) {
-      const tourists = Array.isArray(session.tourists) ? session.tourists : [];
-      const activeRegistrations = tourists.filter((item) => item.uid === userId && item.status !== 'Cancelled');
-      const matchingRegistrations = registrationKey
-        ? activeRegistrations.filter((item) => item.joinedAt === registrationKey)
-        : activeRegistrations;
-      const registrationsToCancel = matchingRegistrations.length > 0
-        ? matchingRegistrations
-        : activeRegistrations;
-      const targetRegistration = registrationsToCancel[registrationsToCancel.length - 1] || null;
+    if (session.setId && session.slotId) {
+      const slotRef = doc(firestore, 'tourSessionSets', session.setId, 'slots', session.slotId);
+      const slotSnap = await transaction.get(slotRef);
+      if (!slotSnap.exists()) throw new Error('The assigned tour slot could not be found.');
+      const slot = slotSnap.data() as any;
+      const joinedUserIds = Array.isArray(slot.joinedUserIds) ? slot.joinedUserIds : [];
+      const hadSlotRegistration = joinedUserIds.includes(userId);
+      transaction.update(slotRef, {
+        joinedUserIds: joinedUserIds.filter((id: string) => id !== userId),
+        bookedCount: Math.max(0, Number(slot.bookedCount || 0) - (hadSlotRegistration ? 1 : 0)),
+        status: 'open',
+      });
       transaction.update(sessionRef, {
-        tourists: tourists.map((item) => item.uid === userId && item.status !== 'Cancelled' && (
-          registrationKey
-            ? item.joinedAt === registrationKey || activeRegistrations.length > 1
-            : true
-        )
-          ? {
-              ...item,
-              status: 'Cancelled',
-              cancelReason: trimmedReason,
-              cancelledAt: new Date().toISOString(),
-            }
+        tourists: tourists.map((item) => (item.uid === userId && item.status !== 'Cancelled' && item.joinedAt === tourist.joinedAt)
+          ? { ...item, status: 'Cancelled', cancelReason: trimmedReason, cancelledAt: new Date().toISOString() }
           : item),
         touristUids: session.touristUids || [],
-        cancelledUids: arrayUnion(userId),
+        cancelledUids: [...new Set([...(session.cancelledUids || []), userId])],
         checkedInUids: (session.checkedInUids || []).filter((id) => id !== userId),
-        // If the same tourist was duplicated by a stale or retried join, cancel
-        // every active registration for that uid so the session no longer looks
-        // joined in the history list or conflict checks.
-        ...(targetRegistration ? { updatedAt: new Date().toISOString() } : {}),
       });
+      return;
     }
+
+    const guideRef = doc(firestore, 'tourGuides', session.guideId);
+    const guideSnap = await transaction.get(guideRef);
+    if (!guideSnap.exists()) throw new Error('Tour guide not found');
+
+    const slots = Array.isArray(guideSnap.data().availabilitySlots)
+      ? [...guideSnap.data().availabilitySlots]
+      : [];
+    const sessionStart = new Date(session.startTime).getTime();
+    const slotIndex = slots.findIndex((slot: any) =>
+      new Date(`${slot.date}T${slot.startTime}:00`).getTime() === sessionStart
+    );
+    if (slotIndex < 0) throw new Error('The assigned tour slot could not be found.');
+
+    const slot = { ...slots[slotIndex] };
+    const previousBookedCount = Number(slot.bookedCount ?? slot.sessionCount ?? 0);
+    const previousSessionCount = Number(slot.sessionCount ?? previousBookedCount);
+    const hadSlotRegistration = (Array.isArray(slot.joinedUserIds) ? slot.joinedUserIds : [])
+      .includes(userId);
+    slot.joinedUserIds = (Array.isArray(slot.joinedUserIds) ? slot.joinedUserIds : [])
+      .filter((id: string) => id !== userId);
+    slot.bookedCount = Math.max(0, previousBookedCount - (hadSlotRegistration ? 1 : 0));
+    slot.sessionCount = Math.max(0, previousSessionCount - (hadSlotRegistration ? 1 : 0));
+    slots[slotIndex] = slot;
+
+    transaction.update(guideRef, { availabilitySlots: slots });
+    transaction.update(sessionRef, {
+      tourists: tourists.map((item) => (item.uid === userId && item.status !== 'Cancelled' && (!tourist || item.joinedAt === tourist.joinedAt))
+        ? {
+            ...item,
+            status: 'Cancelled',
+            cancelReason: trimmedReason,
+            cancelledAt: new Date().toISOString(),
+          }
+        : item),
+      touristUids: session.touristUids || [],
+      cancelledUids: [...new Set([...(session.cancelledUids || []), userId])],
+      checkedInUids: (session.checkedInUids || []).filter((id) => id !== userId),
+    });
   });
 
-  await createNotification({
-    userId,
-    type: 'cancel_confirmed',
-    title: 'Tour cancelled',
-    message: 'Your tour registration has been cancelled and the slot is available again.',
-    sessionId: actualSessionId,
-  });
+  const updated = await getSession(sessionId);
+  if (updated) void upsertBookingRecord(updated);
 }
 
 /**
@@ -965,13 +1076,13 @@ export async function markStopVisited(sessionId: string, stopId: string): Promis
   const stopName = await getStopName(stopId);
   const checkedInUids = Array.isArray(session.checkedInUids) ? session.checkedInUids : [];
   const checkedInTourists = checkedInUids.length > 0
-    ? (session.tourists || []).filter((tourist) => checkedInUids.includes(tourist.uid))
+    ? (session.tourists || []).filter((tourist): tourist is Tourist => !!tourist.uid && checkedInUids.includes(tourist.uid))
     : [];
   const visitedStop: VisitedStop = {
     destinationId: stopId,
     destinationName: stopName || 'Tour stop',
     visitedAt: new Date().toISOString(),
-    touristUids: checkedInTourists.map((tourist) => tourist.uid),
+    touristUids: checkedInTourists.map((tourist) => tourist.uid as string),
     tourists: checkedInTourists,
   };
 
@@ -990,7 +1101,7 @@ export async function markStopVisited(sessionId: string, stopId: string): Promis
         visitorId: tourist.uid,
         destinationId: stopId,
         destinationTop: visitedStop.destinationName,
-        markedAsVisitAt: visitedStop.visitedAt,
+        scannedAt: visitedStop.visitedAt,
         visitSource: 'tour-session',
       },
       { merge: true }
@@ -1060,12 +1171,13 @@ export async function getSession(sessionId: string): Promise<TourSession | null>
     if (!sessionData) return null;
     const session = { id: sessionId, ...sessionData } as TourSession;
     await enrichGuideProfile(session);
-    if (Array.isArray(session.tourists)) {
-      const enrichedTourists = await Promise.all(session.tourists.map(async (tourist) => {
-        const profile = tourist.uid ? await getSessionProfile(tourist.uid) : null;
+    if (Array.isArray(session.tourists) && session.tourists.length > 0) {
+      const uids = session.tourists.map((t) => t.uid).filter(Boolean) as string[];
+      const profileMap = await batchGetSessionProfiles(uids);
+      session.tourists = session.tourists.map((tourist) => {
+        const profile = tourist.uid ? profileMap.get(tourist.uid) ?? null : null;
         return hydrateTouristProfile(tourist, profile);
-      }));
-      session.tourists = enrichedTourists;
+      });
     }
     return session;
   } catch (err) {
@@ -1124,6 +1236,68 @@ function normalizeSessionForViewer(session: TourSession, uid: string): TourSessi
   };
 }
 
+function getComparableSlotKey(guideId: string, date?: string, time?: string, iso?: string): string {
+  const pad = (value: number) => String(value).padStart(2, '0');
+
+  if (iso) {
+    const parsed = new Date(iso);
+    if (!Number.isNaN(parsed.getTime())) {
+      return `${guideId}::${parsed.toISOString().slice(0, 16)}`;
+    }
+  }
+
+  if (date && time) {
+    const parsed = new Date(`${date}T${time}:00Z`);
+    if (!Number.isNaN(parsed.getTime())) {
+      return `${guideId}::${parsed.toISOString().slice(0, 16)}`;
+    }
+  }
+
+  return `${guideId}::${date || ''}T${time || ''}`;
+}
+
+function getLatestTouristEntry<T extends { joinedAt?: string; cancelledAt?: string; updatedAt?: string }>(entries: T[]): T | undefined {
+  return entries.reduce<T | undefined>((latest, current) => {
+    if (!latest) return current;
+
+    const latestTime = latest.joinedAt || latest.cancelledAt || latest.updatedAt || '';
+    const currentTime = current.joinedAt || current.cancelledAt || current.updatedAt || '';
+
+    if (!latestTime && currentTime) return current;
+    if (!currentTime) return latest;
+
+    return new Date(currentTime).getTime() >= new Date(latestTime).getTime() ? current : latest;
+  }, undefined);
+}
+
+export function expandUserRegistrations(session: TourSession, uid: string): TourSession[] {
+  const registrations = (session.tourists || []).filter((tourist) => tourist.uid === uid);
+  if (registrations.length === 0) {
+    return [normalizeSessionForViewer(session, uid)];
+  }
+
+  // Primary source of truth: the latest entry in session.tourists[] for this user.
+  // Legacy arrays like cancelledUids are kept only as metadata, not as override.
+  const latestRegistration = getLatestTouristEntry(registrations) ?? registrations[0];
+  const ordered = [latestRegistration, ...registrations.filter((tourist) => tourist !== latestRegistration)]
+    .sort((a, b) => {
+      const aTime = a.joinedAt || a.cancelledAt || a.updatedAt || '';
+      const bTime = b.joinedAt || b.cancelledAt || b.updatedAt || '';
+      return new Date(bTime).getTime() - new Date(aTime).getTime();
+    });
+
+  return ordered.map((tourist, index) => ({
+    ...session,
+    id: `${session.id}__${tourist.uid}__${tourist.joinedAt || index}`,
+    sourceSessionId: session.id,
+    tourists: [tourist],
+    touristUids: tourist.uid ? [tourist.uid] : [],
+    status: tourist.status === 'Cancelled' ? 'Cancelled' : session.status,
+    cancelReason: tourist.cancelReason || session.cancelReason,
+    cancelledAt: tourist.cancelledAt || session.cancelledAt,
+  }));
+}
+
 export function buildJoinedSessionFallbacks(
   uid: string,
   sessions: TourSession[],
@@ -1145,131 +1319,70 @@ export function buildJoinedSessionFallbacks(
     cancelledAt?: string;
   }>
 ): TourSession[] {
-  const joinedResults: TourSession[] = [];
-  const cancelledResults: TourSession[] = [];
-  const seenIds = new Set<string>();
+  const sessionMap = new Map<string, TourSession>();
+
+  // Build a set of (guideId, normalizedStartTime) pairs so guide-slot
+  // fallbacks that overlap an existing session document are skipped.
+  const coveredGuideSlots = new Set<string>();
 
   sessions.forEach((session) => {
     const hasUidInFlatList = Array.isArray(session.touristUids) && session.touristUids.includes(uid);
     const hasUidInTouristsList = Array.isArray(session.tourists) && session.tourists.some((tourist) => tourist.uid === uid);
 
-    if (!hasUidInFlatList && !hasUidInTouristsList) return;
-
-    const userTourists = (session.tourists || []).filter((tourist) => tourist.uid === uid);
-    if (userTourists.length === 0) {
-      if (!seenIds.has(session.id)) {
-        seenIds.add(session.id);
-        joinedResults.push(session);
+    if (hasUidInFlatList || hasUidInTouristsList) {
+      sessionMap.set(session.id, session);
+      // Mark any real session as covering this guide+start instant so a stale
+      // cancelled slot fallback does not reappear after a successful rejoin.
+      if (session.guideId && session.startTime) {
+        coveredGuideSlots.add(getComparableSlotKey(session.guideId, undefined, undefined, session.startTime));
       }
-      return;
     }
-
-    userTourists.forEach((tourist) => {
-      const isCancelled = tourist.status === 'Cancelled' || session.cancelledUids?.includes(uid);
-      const identityStamp = isCancelled
-        ? (tourist.cancelledAt || session.cancelledAt || tourist.joinedAt || new Date().toISOString())
-        : (tourist.joinedAt || session.createdAt || new Date().toISOString());
-      const rowId = `${session.id}__${uid}__${isCancelled ? 'cancelled' : 'joined'}__${identityStamp}`;
-
-      if (seenIds.has(rowId)) return;
-      seenIds.add(rowId);
-
-      const record: TourSession = {
-        ...session,
-        id: rowId,
-        tourists: [tourist],
-        touristUids: [tourist.uid],
-        status: isCancelled ? 'Cancelled' : session.status,
-        cancelReason: tourist.cancelReason || session.cancelReason || 'Cancelled by user',
-        cancelledAt: tourist.cancelledAt || session.cancelledAt || undefined,
-      };
-
-      if (isCancelled) {
-        cancelledResults.push(record);
-      } else {
-        joinedResults.push(record);
-      }
-    });
   });
 
   guideSlots.forEach((slot) => {
     const joinedUserIds = Array.isArray(slot.joinedUserIds) ? slot.joinedUserIds : [];
-    const cancelledUserIds = getCancelledUserIds(slot, uid);
+    const cancelledUserIds = Array.from(new Set([
+      ...(Array.isArray(slot.cancelledUserIds) ? slot.cancelledUserIds : []),
+      ...(Array.isArray(slot.cancelledUids) ? slot.cancelledUids : []),
+    ]));
     const isJoined = joinedUserIds.includes(uid);
-    const isCancelled = cancelledUserIds.length > 0;
+    const isCancelled = !isJoined && cancelledUserIds.includes(uid);
+
     if (!isJoined && !isCancelled) return;
 
-    const baseKey = `slot:${slot.guideId}:${slot.date}:${slot.startTime}`;
+    const fallbackId = `slot:${slot.guideId}:${slot.date}:${slot.startTime}`;
+    const existing = sessionMap.get(fallbackId);
 
-    if (isCancelled) {
-      const cancelledAt = slot.cancelledAt || new Date().toISOString();
-      const cancelledId = `${baseKey}__cancelled__${uid}__${cancelledAt}`;
-      if (seenIds.has(cancelledId)) return;
-      seenIds.add(cancelledId);
-      cancelledResults.push({
-        id: cancelledId,
-        destinationId: slot.destinationId,
-        destinationName: slot.destinationName,
-        guideId: slot.guideId,
-        guideName: slot.guideName,
-        guidePhotoUrl: slot.guidePhotoUrl,
-        startTime: normalizeSlotIsoValue(slot.date, slot.startTime),
-        endTime: normalizeSlotIsoValue(slot.date, slot.endTime),
-        tourists: [{
-          uid,
-          name: 'Tourist',
-          email: '',
-          joinedAt: cancelledAt,
-          status: 'Cancelled',
-          cancelReason: slot.cancelReason || 'Cancelled by user',
-          cancelledAt,
-        }],
-        touristUids: [uid],
-        cancelledUids: [uid],
-        checkedInUids: [],
-        createdAt: new Date().toISOString(),
-        status: 'Cancelled',
-        cancelReason: slot.cancelReason || 'Cancelled by user',
-        cancelledAt,
-        tourTypeId: slot.tourTypeId || '',
-        tourTypeName: slot.tourTypeName || 'Tour',
-      });
+    const slotNormalizedStart = getComparableSlotKey(slot.guideId, slot.date, slot.startTime);
+    if (!existing && slotNormalizedStart && coveredGuideSlots.has(slotNormalizedStart)) {
+      return;
     }
 
-    if (isJoined) {
-      const joinedAt = new Date().toISOString();
-      const joinedId = `${baseKey}__joined__${uid}__${joinedAt}`;
-      if (seenIds.has(joinedId)) return;
-      seenIds.add(joinedId);
-      joinedResults.push({
-        id: joinedId,
-        destinationId: slot.destinationId,
-        destinationName: slot.destinationName,
-        guideId: slot.guideId,
-        guideName: slot.guideName,
-        guidePhotoUrl: slot.guidePhotoUrl,
-        startTime: normalizeSlotIsoValue(slot.date, slot.startTime),
-        endTime: normalizeSlotIsoValue(slot.date, slot.endTime),
-        tourists: [{
-          uid,
-          name: 'Tourist',
-          email: '',
-          joinedAt,
-          status: 'Joined',
-        }],
-        touristUids: [uid],
-        cancelledUids: [],
-        checkedInUids: [],
-        createdAt: new Date().toISOString(),
-        status: 'pending',
-        tourTypeId: slot.tourTypeId || '',
-        tourTypeName: slot.tourTypeName || 'Tour',
-      });
+    const merged: TourSession = existing || {
+      id: fallbackId,
+      destinationId: slot.destinationId,
+      destinationName: slot.destinationName,
+      guideId: slot.guideId,
+      guideName: slot.guideName,
+      guidePhotoUrl: slot.guidePhotoUrl,
+      startTime: slotNormalizedStart,
+      endTime: normalizeSlotIsoValue(slot.date, slot.endTime),
+      tourists: [],
+      touristUids: [uid],
+      createdAt: new Date().toISOString(),
+      status: isCancelled ? 'Cancelled' : 'pending',
+      cancelReason: isCancelled ? (slot.cancelReason || 'Cancelled by guide') : undefined,
+      cancelledAt: isCancelled ? (slot.cancelledAt || new Date().toISOString()) : undefined,
+      tourTypeId: slot.tourTypeId || '',
+      tourTypeName: slot.tourTypeName || 'Tour',
+    };
+
+    if (!existing) {
+      sessionMap.set(fallbackId, merged);
     }
   });
 
-  const combined = [...joinedResults, ...cancelledResults];
-  return combined.sort((a, b) => {
+  return Array.from(sessionMap.values()).sort((a, b) => {
     const aTime = a.startTime ? new Date(a.startTime).getTime() : 0;
     const bTime = b.startTime ? new Date(b.startTime).getTime() : 0;
     return bTime - aTime;
@@ -1278,63 +1391,52 @@ export function buildJoinedSessionFallbacks(
 
 export async function getUserJoinedSessions(uid: string): Promise<TourSession[]> {
   try {
-    const [sessionsSnap, guidesSnap, tourTypesSnap] = await Promise.all([
-      // Keep this query scoped to the signed-in tourist so it is allowed by
-      // Firestore rules and matches subscribeUserJoinedSessions().
-      getDocs(query(sessionsCol(), where('touristUids', 'array-contains', uid))),
+    // Keep the primary read isolated and scoped to the signed-in tourist.
+    // Optional enrichment must not make the user's history disappear when
+    // supporting reads are unavailable.
+    let sessionsSnap: Awaited<ReturnType<typeof getDocs>> | null = null;
+    try {
+      sessionsSnap = await getDocs(
+        query(sessionsCol(), where('touristUids', 'array-contains', uid))
+      );
+    } catch (error) {
+      if (!isPermissionDeniedError(error)) throw error;
+    }
+    const [guidesResult, tourTypesResult] = await Promise.allSettled([
       getDocs(collection(firestore, 'tourGuides')),
       getDocs(collection(firestore, 'tourTypes')),
     ]);
+    const guidesSnap = guidesResult.status === 'fulfilled' ? guidesResult.value : null;
+    const tourTypesSnap = tourTypesResult.status === 'fulfilled' ? tourTypesResult.value : null;
 
     const tourTypeNames = new Map(
-      tourTypesSnap.docs.map((tourTypeDoc) => [
+      (tourTypesSnap?.docs || []).map((tourTypeDoc) => [
         tourTypeDoc.id,
         String(tourTypeDoc.data().name || tourTypeDoc.data().title || ''),
       ])
     );
 
-    const allSessions: TourSession[] = [];
-    sessionsSnap.docs.forEach((d) => {
-      const session = { id: d.id, ...d.data() } as TourSession;
+    const sessions: TourSession[] = [];
+    (sessionsSnap?.docs || []).forEach((d) => {
+      const session = { id: d.id, ...(d.data() as Record<string, unknown>) } as TourSession;
       session.tourTypeName = session.tourTypeName || tourTypeNames.get(session.tourTypeId || '') || 'Tour';
-
-      // Flatten tourist registrations: each unique registration becomes a separate session entry
-      // This ensures cancel-then-rejoin creates two separate history items, not one
-      const userTourists = (session.tourists || []).filter((t) => t.uid === uid);
-      if (userTourists.length > 0) {
-        userTourists.forEach((tourist) => {
-          const isCancelled = tourist.status === 'Cancelled' || session.cancelledUids?.includes(uid);
-          const identityStamp = isCancelled
-            ? (tourist.cancelledAt || session.cancelledAt || tourist.joinedAt || new Date().toISOString())
-            : (tourist.joinedAt || session.createdAt || new Date().toISOString());
-          allSessions.push({
-            ...session,
-            // Keep the cancelled and joined registrations separate so React does not reuse the same card.
-            id: `${session.id}__${tourist.uid}__${isCancelled ? 'cancelled' : 'joined'}__${identityStamp}`,
-            tourists: [tourist],
-            touristUids: [tourist.uid],
-            // Cancellation must win over stale joined state when the user was removed from the slot list.
-            status: isCancelled ? 'Cancelled' : session.status,
-            cancelReason: tourist.cancelReason || session.cancelReason || 'Cancelled by user',
-            cancelledAt: tourist.cancelledAt || session.cancelledAt || new Date().toISOString(),
-          });
-        });
-      }
+      sessions.push(...expandUserRegistrations(session, uid));
     });
 
-    allSessions.forEach((session) => {
-      const guideData = guidesSnap.docs.find((guideDoc) => guideDoc.id === session.guideId)?.data() as any;
+    sessions.forEach((session) => {
+      const guideData = guidesSnap?.docs.find((guideDoc) => guideDoc.id === session.guideId)?.data() as any;
       session.guidePhotoUrl = guideData?.photoUrl || guideData?.img || '';
     });
 
-    const guideSlots = guidesSnap.docs.flatMap((guideDoc) => {
+    const guideSlots = (guidesSnap?.docs || []).flatMap((guideDoc) => {
       const data = guideDoc.data() as any;
       const slots = Array.isArray(data.availabilitySlots) ? data.availabilitySlots : [];
 
       return slots
         .filter((slot: any) => {
           const joined = Array.isArray(slot.joinedUserIds) && slot.joinedUserIds.includes(uid);
-          const cancelled = getCancelledUserIds(slot, uid).length > 0;
+          const cancelled = Array.isArray(slot.cancelledUids) && slot.cancelledUids.includes(uid)
+            || Array.isArray(slot.cancelledUserIds) && slot.cancelledUserIds.includes(uid);
           return joined || cancelled;
         })
         .map((slot: any) => ({
@@ -1356,10 +1458,15 @@ export async function getUserJoinedSessions(uid: string): Promise<TourSession[]>
         }));
     });
 
-    return buildJoinedSessionFallbacks(uid, allSessions, guideSlots);
+    const result = buildJoinedSessionFallbacks(uid, sessions, guideSlots);
+    cacheJoinedSessions(uid, result);
+    return result;
   } catch (err) {
-    console.error('[sessionService] getUserJoinedSessions failed:', err);
-    return [];
+    if (!isPermissionDeniedError(err)) {
+      console.error('[sessionService] getUserJoinedSessions failed:', err);
+    }
+    const cached = getCachedJoinedSessions(uid);
+    return cached || [];
   }
 }
 
@@ -1378,54 +1485,17 @@ export function subscribeSession(
       if (!snap.exists()) { onChange(null); return; }
       const session = { id: snap.id, ...snap.data() } as TourSession;
       await enrichGuideProfile(session);
-      const hasTourists = Array.isArray(session.tourists) && session.tourists.length > 0;
-      const touristUids = Array.isArray(session.touristUids) ? session.touristUids : [];
-      const hasUids = touristUids.length > 0;
-
-      if (!hasTourists && hasUids) {
-        const builtTourists = await Promise.all(
-          touristUids.map(async (uid) => {
-            const profile = uid ? await getSessionProfile(uid) : null;
-            const base: Tourist = {
-              uid,
-              name: profile?.displayName || profile?.name || '',
-              email: profile?.email || '',
-              joinedAt: new Date().toISOString(),
-              status: 'Pending',
-              cancelledAt: undefined,
-              cancelReason: undefined,
-              gender: '',
-              nationality: '',
-              religion: '',
-              dateOfBirth: '',
-              address: '',
-              age: 0,
-              birthMonth: '',
-            };
-            if (profile) {
-              const hydrated = hydrateTouristProfile(base, profile);
-              return { ...base, ...hydrated };
-            }
-            return base;
-          })
-        );
-        session.tourists = builtTourists;
-      } else if (hasTourists) {
-        const enrichedTourists = await Promise.all(session.tourists.map(async (tourist) => {
-          const profile = tourist.uid ? await getSessionProfile(tourist.uid) : null;
+      if (Array.isArray(session.tourists) && session.tourists.length > 0) {
+        const uids = session.tourists.map((t) => t.uid).filter(Boolean) as string[];
+        const profileMap = await batchGetSessionProfiles(uids);
+        session.tourists = session.tourists.map((tourist) => {
+          const profile = tourist.uid ? profileMap.get(tourist.uid) ?? null : null;
           return hydrateTouristProfile(tourist, profile);
-        }));
-        session.tourists = enrichedTourists;
+        });
       }
       onChange(session);
     },
-    (err) => {
-      if (isPermissionDeniedError(err)) {
-        void getSession(sessionId).then(onChange).catch(() => onChange(null));
-        return;
-      }
-      console.error('[sessionService] subscribeSession error:', err);
-    }
+    (err) => console.error('[sessionService] subscribeSession error:', err)
   );
 }
 
@@ -1445,92 +1515,86 @@ export function subscribeUserJoinedSessions(
       String(tourTypeDoc.data().name || tourTypeDoc.data().title || ''),
     ])))
     .catch(() => new Map<string, string>());
-  const guidesPromise = getDocs(collection(firestore, 'tourGuides')).catch(() => null);
-  return onSnapshot(
+
+  // Also subscribe to tourGuides to catch slot-based joins (upcoming tours)
+  // that don't have a session document yet.
+  const guidesQuery = collection(firestore, 'tourGuides');
+
+  let sessionDocs: TourSession[] = [];
+  let guideSlots: any[] = [];
+
+  const emitCombined = async () => {
+    const tourTypeNames = await tourTypeNamesPromise;
+    // Enrich sessions with tour type names
+    sessionDocs.forEach((session) => {
+      session.tourTypeName = session.tourTypeName || tourTypeNames.get(session.tourTypeId || '') || 'Tour';
+    });
+    const result = buildJoinedSessionFallbacks(uid, sessionDocs, guideSlots);
+    cacheJoinedSessions(uid, result);
+    onChange(result);
+  };
+
+  const unsubSessions = onSnapshot(
     sessionsQuery,
     async (snap) => {
-      const tourTypeNames = await tourTypeNamesPromise;
-      const guidesSnap = await guidesPromise || await getDocs(collection(firestore, 'tourGuides')).catch(() => null);
-      
-      // Flatten tourist registrations: each unique registration becomes a separate session entry
-      const allSessions: TourSession[] = [];
-      snap.docs.forEach((item) => {
-        const session = { id: item.id, ...item.data() } as TourSession;
-        session.tourTypeName = session.tourTypeName || tourTypeNames.get(session.tourTypeId || '') || 'Tour';
-        
-        // Create separate history entries for each registration
-        const userTourists = (session.tourists || []).filter((t) => t.uid === uid);
-        if (userTourists.length > 0) {
-          userTourists.forEach((tourist) => {
-            const isCancelled = tourist.status === 'Cancelled' || session.cancelledUids?.includes(uid);
-            const identityStamp = isCancelled
-              ? (tourist.cancelledAt || session.cancelledAt || tourist.joinedAt || new Date().toISOString())
-              : (tourist.joinedAt || session.createdAt || new Date().toISOString());
-            allSessions.push({
-              ...session,
-              // Keep the cancelled and joined registrations separate so React does not reuse the same card.
-              id: `${item.id}__${tourist.uid}__${isCancelled ? 'cancelled' : 'joined'}__${identityStamp}`,
-              tourists: [tourist],
-              touristUids: [tourist.uid],
-              // Cancellation must win over stale joined state when the user was removed from the slot list.
-              status: isCancelled ? 'Cancelled' : session.status,
-              cancelReason: tourist.cancelReason || session.cancelReason || 'Cancelled by user',
-              cancelledAt: tourist.cancelledAt || session.cancelledAt || new Date().toISOString(),
-            });
-          });
-        }
-      });
-
-      if (guidesSnap) {
-        allSessions.forEach((session) => {
-          const guideData = guidesSnap.docs.find((guideDoc) => guideDoc.id === session.guideId)?.data() as any;
-          if (guideData) {
-            session.guidePhotoUrl = session.guidePhotoUrl || guideData.photoUrl || guideData.img || '';
-            session.guideName = session.guideName || `${guideData.firstName || ''} ${guideData.lastName || ''}`.trim();
-          }
+      sessionDocs = snap.docs
+        .flatMap((item) => {
+          const session = { id: item.id, ...item.data() } as TourSession;
+          return expandUserRegistrations(session, uid);
         });
-
-        const guideSlots = guidesSnap.docs.flatMap((guideDoc) => {
-          const data = guideDoc.data() as any;
-          const slots = Array.isArray(data.availabilitySlots) ? data.availabilitySlots : [];
-
-          return slots
-            .filter((slot: any) => {
-              const joined = Array.isArray(slot.joinedUserIds) && slot.joinedUserIds.includes(uid);
-              const cancelled = getCancelledUserIds(slot, uid).length > 0;
-              return joined || cancelled;
-            })
-            .map((slot: any) => ({
-              guideId: guideDoc.id,
-              guideName: `${data.firstName || ''} ${data.lastName || ''}`.trim() || 'Unknown Guide',
-              guidePhotoUrl: data.photoUrl || data.img || '',
-              destinationId: data.assignedDestId || '',
-              destinationName: data.assignedDestName || 'Unknown',
-              tourTypeId: data.tourTypeIds?.[0] || '',
-              tourTypeName: tourTypeNames.get(data.tourTypeIds?.[0] || '') || 'Tour',
-              startTime: slot.startTime || '',
-              endTime: slot.endTime || '',
-              date: slot.date || '',
-              joinedUserIds: slot.joinedUserIds || [],
-              cancelledUserIds: slot.cancelledUserIds || [],
-              cancelledUids: slot.cancelledUids || [],
-              cancelReason: slot.cancelReason || '',
-              cancelledAt: slot.cancelledAt || '',
-            }));
-        });
-
-        const merged = buildJoinedSessionFallbacks(uid, allSessions, guideSlots);
-        onChange(merged);
-      } else {
-        onChange(allSessions.sort((a: TourSession, b: TourSession) => new Date(b.startTime || 0).getTime() - new Date(a.startTime || 0).getTime()));
-      }
+      await emitCombined();
     },
     (err) => {
-      if (isPermissionDeniedError(err)) {
-        void getUserJoinedSessions(uid).then(onChange).catch(() => onChange([]));
-        return;
+      if (!isPermissionDeniedError(err)) {
+        console.error('[sessionService] subscribeUserJoinedSessions sessions error:', err);
       }
-      console.error('[sessionService] subscribeUserJoinedSessions error:', err);
+      sessionDocs = [];
+      void emitCombined();
+      const cached = getCachedJoinedSessions(uid);
+      if (cached) onChange(cached);
     },
   );
+
+  const unsubGuides = onSnapshot(
+    guidesQuery,
+    async (snap) => {
+      guideSlots = snap.docs.flatMap((guideDoc) => {
+        const data = guideDoc.data() as any;
+        const slots = Array.isArray(data.availabilitySlots) ? data.availabilitySlots : [];
+        return slots
+          .filter((slot: any) => {
+            const joined = Array.isArray(slot.joinedUserIds) && slot.joinedUserIds.includes(uid);
+            const cancelled = (Array.isArray(slot.cancelledUids) && slot.cancelledUids.includes(uid))
+              || (Array.isArray(slot.cancelledUserIds) && slot.cancelledUserIds.includes(uid));
+            return joined || cancelled;
+          })
+          .map((slot: any) => ({
+            guideId: guideDoc.id,
+            guideName: `${data.firstName || ''} ${data.lastName || ''}`.trim() || 'Unknown Guide',
+            guidePhotoUrl: data.photoUrl || data.img || '',
+            destinationId: data.assignedDestId || '',
+            destinationName: data.assignedDestName || 'Unknown',
+            tourTypeId: data.tourTypeIds?.[0] || '',
+            tourTypeName: '', // Will be resolved in emitCombined
+            startTime: slot.startTime || '',
+            endTime: slot.endTime || '',
+            date: slot.date || '',
+            joinedUserIds: slot.joinedUserIds || [],
+            cancelledUserIds: slot.cancelledUserIds || [],
+            cancelledUids: slot.cancelledUids || [],
+            cancelReason: slot.cancelReason || '',
+            cancelledAt: slot.cancelledAt || '',
+          }));
+      });
+      await emitCombined();
+    },
+    (err) => {
+      console.error('[sessionService] subscribeUserJoinedSessions guides error:', err);
+    },
+  );
+
+  return () => {
+    unsubSessions();
+    unsubGuides();
+  };
 }

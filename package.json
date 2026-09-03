@@ -30,7 +30,6 @@
     "@types/react-router": "^5.1.20",
     "@types/react-router-dom": "^5.3.3",
     "firebase": "^12.10.0",
-    "firebase-admin": "^14.2.0",
     "firebase-functions": "^7.3.2",
     "html5-qrcode": "^2.3.8",
     "ionicons": "^7.4.0",

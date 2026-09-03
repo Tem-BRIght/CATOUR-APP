@@ -133,12 +133,12 @@
 
 /* ─── HORIZONTAL SCROLL ──────────────────────────────────── */
 .horizontal-scroll {
+  height: 100%;
   display: flex;
   gap: 15px;
   overflow-x: auto;
-  padding: 8px 4px 16px;
+  padding: 12px;
   scroll-snap-type: x mandatory;
-  -webkit-overflow-scrolling: touch;
 }
 
 .horizontal-scroll::-webkit-scrollbar {

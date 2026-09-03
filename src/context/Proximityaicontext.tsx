@@ -25,7 +25,6 @@
 import React, {
   createContext, useCallback, useContext, useEffect, useRef, useState,
 } from 'react';
-import { httpsCallable } from 'firebase/functions';
 import { useAuth } from './AuthContext';
 import { useTextToSpeech } from '../hooks/useTextToSpeech';
 import { Destination } from '../types';
@@ -41,7 +40,7 @@ import {
   GeofenceDestination,
   TriggerSource,
 } from '../services/proximityAIService';
-import { functions } from '../firebase';
+import { CATOUR_APP_GUIDE } from '../services/catourAppGuide';
 
 // ─── Config ─────────────────────────────────────────────────────────────────
 // NOTE: the destination catalog, geofence radius (per-destination
@@ -51,21 +50,7 @@ import { functions } from '../firebase';
 // the shared "GPS geofence + QR check-in" entry point. This file only owns
 // the GPS-watch loop, TTS playback, and the voice Q&A follow-up.
 
-interface GroqChatMessage {
-  role: 'system' | 'user' | 'assistant';
-  content: string;
-}
-interface GroqChatRequest {
-  messages: GroqChatMessage[];
-  model?: string;
-  temperature?: number;
-  max_tokens?: number;
-  top_p?: number;
-}
-interface GroqChatResponse {
-  reply: string;
-}
-const callGroqChat = httpsCallable<GroqChatRequest, GroqChatResponse>(functions, 'groqChat');
+import { callGroqChat } from '../services/groqClient';
 
 /**
  * A GPS fix is only trusted for geofencing if the device reports it's
@@ -88,6 +73,7 @@ function buildQASystemPrompt(dest: ProximityDestination): string {
   return (
     'You are ALI, the official AI Tour Guide for the CATOUR app, speaking directly to a tourist standing in person at ' +
     `"${dest.title}" in Pasig City, Philippines.\n\n` +
+    CATOUR_APP_GUIDE + '\n\n' +
     `Verified details:\n${facts.join('\n')}\n\n` +
     'Response Rules:\n' +
     '1. Answer immediately and directly — lead with the answer first, then add 1-2 sentences of helpful practical context (what to see/do, best time, standout feature).\n' +
@@ -106,6 +92,7 @@ function buildGenericQASystemPrompt(): string {
   return (
     'You are ALI, the warm and knowledgeable AI Tour Guide for the CATOUR app in Pasig City, Philippines.\n' +
     'You are speaking out loud to a tourist who is exploring Pasig City.\n\n' +
+    CATOUR_APP_GUIDE + '\n\n' +
     'Response Rules:\n' +
     '1. Answer immediately and directly — lead with the answer first, then add 1-2 sentences of context.\n' +
     '2. Keep answers short: 1 to 3 natural spoken sentences.\n' +
@@ -132,46 +119,9 @@ interface ProximityDestination {
   description?: string;
   category?: string;
   hours?: string;
-  admission?: string;
   address?: string;
   lat: number;
   lng: number;
-}
-
-function generateProximityQAFallback(dest: ProximityDestination | null, question: string): string {
-  const q = question.toLowerCase();
-  if (!dest) {
-    if (/food|eat|restaurant|kain|dining|snack/i.test(q)) {
-      return "Pasig City has fantastic food spots like the Kapitolyo dining district, Caruncho Avenue night food stalls, and Pasig Mega Market specialties.";
-    }
-    if (/spot|place|visit|must|attraction|heritage/i.test(q)) {
-      return "Some top must-visit spots in Pasig City include Pasig Cathedral, Bahay na Tisa, Rainforest Adventure Experience, and Plaza Rizal.";
-    }
-    if (/bike|cycling|route/i.test(q)) {
-      return "For biking in Pasig, Emerald Avenue is popular for open-street Sundays, alongside the city's bike lanes and riverside paths.";
-    }
-    return "I am here to guide you around Pasig City! You can ask me about nearby landmarks, visiting hours, local food, or relaxing parks.";
-  }
-
-  const title = dest.title || 'this place';
-  if (/hour|schedule|open|time|close|oras/i.test(q)) {
-    return `${title} is open during ${dest.hours || 'regular visiting hours'}. Feel free to check with on-site staff for holiday schedules.`;
-  }
-  if (/fee|price|admission|ticket|cost|magkano|bayad/i.test(q)) {
-    return `For ${title}, admission is listed as ${dest.admission || 'free or standard public access'}.`;
-  }
-  if (/where|address|location|saan|daan|direction|route/i.test(q)) {
-    return `${title} is located at ${dest.address || 'Pasig City, Philippines'}.`;
-  }
-  if (/history|about|tell me|highlight|tip/i.test(q)) {
-    return dest.description
-      ? `${title} is a standout spot in Pasig City: ${dest.description}`
-      : `Welcome to ${title}! It is one of the notable destinations here in Pasig City.`;
-  }
-
-  return dest.description
-    ? `${title} in Pasig City: ${dest.description}`
-    : `You are currently viewing ${title} in Pasig City. Feel free to ask about its hours, admission, or nearby spots.`;
 }
 
 interface ProximityAIContextValue {
@@ -238,15 +188,15 @@ export function useProximityAIOptional(): ProximityAIContextValue | undefined {
 function toProximityDestination(dest: GeofenceDestination): ProximityDestination {
   const dd = dest as any;
   return {
+    ...dd,
     id:          dest.id,
     title:       dd.title || dd.name || 'this place',
     name:        dd.name,
-    image:       dd.imageUrl || dd.image,
-    imageUrl:    dd.imageUrl || dd.image,
-    description: dd.desc || dd.description || '',
+    image:       dd.imageUrl || dd.image || (Array.isArray(dd.images) ? dd.images[0] : ''),
+    imageUrl:    dd.imageUrl || dd.image || (Array.isArray(dd.images) ? dd.images[0] : ''),
+    description: dd.description || dd.desc || dd.fullDescription || dd.shortDescription || '',
     category:    dd.category || '',
-    hours:       dd.hours || '',
-    admission:   dd.admission || dd.entranceFee || '',
+    hours:       dd.hours || dd.openingHours || '',
     address:     dd.address || '',
     lat:         dd.location?.lat ?? dd.locationCoords?.lat ?? dd.lat,
     lng:         dd.location?.lng ?? dd.locationCoords?.lng ?? dd.lng,
@@ -325,10 +275,6 @@ export const ProximityAIProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const conversationRef = useRef<{ role: 'user' | 'assistant'; content: string }[]>([]);
 
   const { speak, pause: pauseTTS, resume: resumeTTS, stop: stopTTS } = useTextToSpeech();
-  const activeSpeechRef = useRef(0);
-  const invalidateActiveSpeech = useCallback(() => {
-    activeSpeechRef.current += 1;
-  }, []);
 
   // ── Load geofence-eligible destinations once ──────────────────────────────
   // getGeofenceDestinations() also filters out admin-disabled
@@ -368,7 +314,6 @@ export const ProximityAIProvider: React.FC<{ children: React.ReactNode }> = ({ c
     const text = await generateArrivalNarration(dest, { forceRefresh });
     if (!mountedRef.current || activeIdRef.current !== destId) return false;
 
-    const speechToken = ++activeSpeechRef.current;
     conversationRef.current.push({ role: 'assistant', content: text });
     setNarration(text);
     setStatus('speaking');
@@ -377,11 +322,11 @@ export const ProximityAIProvider: React.FC<{ children: React.ReactNode }> = ({ c
     speak(text, {
       lang: 'en-US',
       onEnd: () => {
-        if (!mountedRef.current || activeIdRef.current !== destId || speechToken !== activeSpeechRef.current) return;
+        if (!mountedRef.current || activeIdRef.current !== destId) return;
         setStatus('paused');
       },
       onError: () => {
-        if (!mountedRef.current || activeIdRef.current !== destId || speechToken !== activeSpeechRef.current) return;
+        if (!mountedRef.current || activeIdRef.current !== destId) return;
         setStatus('paused');
       },
     });
@@ -451,7 +396,6 @@ export const ProximityAIProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
   const dismiss = useCallback(() => {
     const id = activeIdRef.current;
-    invalidateActiveSpeech();
     stopTTS();
     setStatus('idle');
     setDestination(null);
@@ -462,18 +406,30 @@ export const ProximityAIProvider: React.FC<{ children: React.ReactNode }> = ({ c
     conversationRef.current = []; // NEW
     activeIdRef.current = null;
     if (id) markTriggered(uid, id);
-  }, [invalidateActiveSpeech, stopTTS, uid]);
+  }, [stopTTS, uid]);
+
+  // Stop native or browser speech when the app is backgrounded or unloaded.
+  useEffect(() => {
+    const stopOnExit = () => { stopTTS(); };
+    document.addEventListener('visibilitychange', stopOnExit);
+    window.addEventListener('pagehide', stopOnExit);
+    window.addEventListener('beforeunload', stopOnExit);
+    return () => {
+      document.removeEventListener('visibilitychange', stopOnExit);
+      window.removeEventListener('pagehide', stopOnExit);
+      window.removeEventListener('beforeunload', stopOnExit);
+    };
+  }, [stopTTS]);
 
   const togglePause = useCallback(() => {
     if (status === 'speaking') {
-      invalidateActiveSpeech();
       pauseTTS();
       setStatus('paused');
     } else if (status === 'paused') {
       resumeTTS();
       setStatus('speaking');
     }
-  }, [invalidateActiveSpeech, pauseTTS, resumeTTS, status]);
+  }, [status, pauseTTS, resumeTTS]);
 
   const resolveDestinationFromText = useCallback((text: string): ProximityDestination | null => {
     const match = resolveNamedDestinationFromText(text, geofenceRef.current);
@@ -510,29 +466,29 @@ export const ProximityAIProvider: React.FC<{ children: React.ReactNode }> = ({ c
     setLiveTranscript('');
     setStatus('loading');
     conversationRef.current.push({ role: 'user', content: trimmed });
-    const speechToken = ++activeSpeechRef.current;
 
     try {
       logAIActivity(uid, 'askQuestion', dest ? { id: dest.id, title: dest.title, name: dest.name } : undefined, trimmed);
       const activeId = activeIdRef.current;
-      const historyTurns = conversationRef.current
-        .filter((m) => m && typeof m.content === 'string' && m.content.trim().length > 0)
-        .slice(-6);
-
       const result = await callGroqChat({
         messages: [
           { role: 'system', content: dest ? buildQASystemPrompt(dest) : buildGenericQASystemPrompt() },
-          ...historyTurns,
+          ...conversationRef.current.slice(-6),
         ],
         temperature: 0.7,
-        max_tokens: 250,
+        max_tokens: 180,
         top_p: 0.9,
       });
 
-      const reply = result.data.reply?.trim() || generateProximityQAFallback(dest, trimmed);
+      const reply = result.data.reply?.trim();
       const destId = dest?.id ?? null;
 
       if (!mountedRef.current || (destId ? activeId !== destId : activeId !== null)) return;
+      if (!reply) {
+        setNarration("Sorry, I didn't quite get that — can you ask again?");
+        setStatus('paused');
+        return;
+      }
 
       conversationRef.current.push({ role: 'assistant', content: reply });
       setNarration(reply);
@@ -540,38 +496,20 @@ export const ProximityAIProvider: React.FC<{ children: React.ReactNode }> = ({ c
       speak(reply, {
         lang: 'en-US',
         onEnd: () => {
-          if (!mountedRef.current || speechToken !== activeSpeechRef.current) return;
-          if (destId ? activeIdRef.current !== destId : activeIdRef.current !== null) return;
+          if (!mountedRef.current || (destId ? activeIdRef.current !== destId : activeIdRef.current !== null)) return;
           setStatus('paused');
         },
         onError: () => {
-          if (!mountedRef.current || speechToken !== activeSpeechRef.current) return;
-          if (destId ? activeIdRef.current !== destId : activeIdRef.current !== null) return;
+          if (!mountedRef.current || (destId ? activeIdRef.current !== destId : activeIdRef.current !== null)) return;
           setStatus('paused');
         },
       });
     } catch (err) {
-      console.warn('ProximityAI: askQuestion fell back to local intelligence:', err);
+      console.error('ProximityAI: askQuestion failed', err);
       const destId = dest?.id ?? null;
       if (!mountedRef.current || (destId ? activeIdRef.current !== destId : activeIdRef.current !== null)) return;
-
-      const fallbackReply = generateProximityQAFallback(dest, trimmed);
-      conversationRef.current.push({ role: 'assistant', content: fallbackReply });
-      setNarration(fallbackReply);
-      setStatus('speaking');
-      speak(fallbackReply, {
-        lang: 'en-US',
-        onEnd: () => {
-          if (!mountedRef.current || speechToken !== activeSpeechRef.current) return;
-          if (destId ? activeIdRef.current !== destId : activeIdRef.current !== null) return;
-          setStatus('paused');
-        },
-        onError: () => {
-          if (!mountedRef.current || speechToken !== activeSpeechRef.current) return;
-          if (destId ? activeIdRef.current !== destId : activeIdRef.current !== null) return;
-          setStatus('paused');
-        },
-      });
+      setNarration("Hmm, I'm having trouble hearing myself think. Try again?");
+      setStatus('paused');
     }
   }, [destination, speak, stopTTS]);
 

@@ -19,15 +19,16 @@ import {
   IonButton
 } from '@ionic/react';
 import {
-  mic, micOff, send, settingsOutline, search,
+  mic, micOff, micOutline, sendOutline, settingsOutline, searchOutline,
   location, star, close, volumeHighOutline,
-  pauseCircleOutline, chatbubblesOutline,
-  expandOutline, contractOutline,
-  timeOutline, cashOutline, navigateOutline,
+  pauseOutline, pauseCircleOutline, chatbubblesOutline,
+  expandOutline, contractOutline, removeOutline,
+  timeOutline, cashOutline, navigateCircleOutline,
   informationCircleOutline
 } from 'ionicons/icons';
 import { useHistory, useLocation } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
+import { usePermissions } from '../../context/PermissionsContext';
 import { fetchDestinationById, fetchDestinations } from '../../services/destinationService';
 import { Destination } from '../../types';
 import { useSpeechRecognition } from '../../hooks/useSpeechRecognition';
@@ -39,7 +40,7 @@ import { askAIGuide, recordSearchTerm, recordDestinationView, ChatTurn, parseRou
 import { speak as speakTts, stop as stopTts, pause as pauseTts, resume as resumeTts, subscribeTts } from '../../services/ttsService';
 import { getProfilePicCache } from '../../utils/profileImageStorage';
 import { safeVibrate } from '../../utils/vibration';
-import { DirectionsRenderer, GoogleMap, MarkerF, useJsApiLoader } from '@react-google-maps/api';
+import { DirectionsRenderer, GoogleMap, LoadScript, MarkerF, OverlayViewF } from '@react-google-maps/api';
 import { Capacitor } from '@capacitor/core';
 import './AIGuide.css';
 
@@ -137,6 +138,37 @@ export const destinationCoords = (destination: RouteMapDestination): { lat: numb
   return lat != null && lng != null ? { lat: Number(lat), lng: Number(lng) } : null;
 };
 
+// ─── Custom route markers ───────────────────────────────────────────────────
+// Replaces the default red teardrop pin + plain text `label` (which just
+// stamps tiny text on top of the stock icon and looks the same for every
+// destination and every tourist). The destination gets its own branded pin;
+// the tourist's live position gets a proper "current location" dot with a
+// pulsing radar ring instead of a marker labeled "You".
+
+const DESTINATION_PIN_SVG = `
+<svg width="40" height="50" viewBox="0 0 40 50" xmlns="http://www.w3.org/2000/svg">
+  <path d="M20 1C9.5 1 1 9.4 1 19.7 1 33.6 20 49 20 49s19-15.4 19-29.3C39 9.4 30.5 1 20 1z"
+        fill="#1555ad" stroke="#ffffff" stroke-width="2.5"/>
+  <circle cx="20" cy="19.5" r="9" fill="#ffffff"/>
+  <path d="M20 14.2c-2.8 0-5 2.2-5 5 0 3.7 5 9 5 9s5-5.3 5-9c0-2.8-2.2-5-5-5zm0 6.8a1.8 1.8 0 110-3.6 1.8 1.8 0 010 3.6z"
+        fill="#1555ad"/>
+</svg>`.trim();
+
+const DESTINATION_PIN_ICON = `data:image/svg+xml;charset=UTF-8,${encodeURIComponent(DESTINATION_PIN_SVG)}`;
+
+/** Live "you are here" marker — real DOM/CSS via OverlayView so the pulse
+ *  ring can actually animate, instead of a static default pin. */
+const OriginLocationMarker: React.FC<{ position: { lat: number; lng: number } }> = ({ position }) => (
+  <OverlayViewF position={position} mapPaneName="overlayMouseTarget">
+    <div className="ai-route-user-marker" aria-label="Your current location">
+      <span className="ai-route-user-marker-pulse" aria-hidden="true" />
+      <span className="ai-route-user-marker-ring" aria-hidden="true" />
+      <span className="ai-route-user-marker-dot" aria-hidden="true" />
+      <span className="ai-route-user-marker-label">You</span>
+    </div>
+  </OverlayViewF>
+);
+
 export const getCurrentGuideLocation = (): Promise<{ lat: number; lng: number } | null> => {
   if (!navigator.geolocation) return Promise.resolve(null);
 
@@ -160,10 +192,6 @@ export const IntegratedRouteMap: React.FC<{
   const history = useHistory();
   const coords = destinationCoords(destination);
   const mapRef = useRef<google.maps.Map | null>(null);
-  const { isLoaded } = useJsApiLoader({
-    id: 'catour-google-maps',
-    googleMapsApiKey: import.meta.env.VITE_GOOGLE_MAPS_API_KEY,
-  });
   const [mapsReady, setMapsReady] = useState(false);
   const [directions, setDirections] = useState<google.maps.DirectionsResult | null>(null);
   const [travelMode, setTravelMode] = useState<'walking' | 'driving'>('walking');
@@ -186,27 +214,31 @@ export const IntegratedRouteMap: React.FC<{
   const center = coords ?? origin ?? { lat: 14.5764, lng: 121.0851 };
 
   const fitMapToRoute = useCallback((result: google.maps.DirectionsResult) => {
-    const bounds = new google.maps.LatLngBounds();
+    const bounds = new window.google.maps.LatLngBounds();
     result.routes[0]?.overview_path.forEach(point => bounds.extend(point));
     mapRef.current?.fitBounds(bounds, { top: 50, right: 40, bottom: showDetails ? 160 : 60, left: 40 });
   }, [showDetails]);
 
   useEffect(() => {
-    if (!mapsReady || !coords || !origin) return;
+    if (!mapsReady || !coords || !origin || !window.google?.maps?.DirectionsService) return;
 
-    const directionsService = new google.maps.DirectionsService();
-    directionsService.route({
-      origin,
-      destination: coords,
-      travelMode: travelMode === 'walking'
-        ? google.maps.TravelMode.WALKING
-        : google.maps.TravelMode.DRIVING,
-    }, (result, status) => {
-      if (status === google.maps.DirectionsStatus.OK && result) {
-        setDirections(result);
-        fitMapToRoute(result);
-      }
-    });
+    try {
+      const directionsService = new window.google.maps.DirectionsService();
+      directionsService.route({
+        origin,
+        destination: coords,
+        travelMode: travelMode === 'walking'
+          ? window.google.maps.TravelMode.WALKING
+          : window.google.maps.TravelMode.DRIVING,
+      }, (result, status) => {
+        if (status === window.google.maps.DirectionsStatus.OK && result) {
+          setDirections(result);
+          fitMapToRoute(result);
+        }
+      });
+    } catch (err) {
+      console.warn('[AIGuide] DirectionsService not available:', err);
+    }
   }, [coords?.lat, coords?.lng, fitMapToRoute, mapsReady, origin?.lat, origin?.lng, travelMode]);
 
   const openGoogleMaps = () => {
@@ -251,7 +283,10 @@ export const IntegratedRouteMap: React.FC<{
         )}
       </div>
 
-      {isLoaded && (
+      <LoadScript
+        googleMapsApiKey={import.meta.env.VITE_GOOGLE_MAPS_API_KEY}
+        loadingElement={<div style={{ display: 'none' }} />}
+      >
         <GoogleMap
           mapContainerClassName="ai-route-map-frame"
           center={center}
@@ -270,21 +305,18 @@ export const IntegratedRouteMap: React.FC<{
             ],
           }}
         >
-          {origin && (
+          {origin && <OriginLocationMarker position={origin} />}
+          {coords && (
             <MarkerF
-              position={origin}
-              title="Your current location"
-              icon={{
-                path: 0 as google.maps.SymbolPath,
-                scale: 9,
-                fillColor: '#1677ff',
-                fillOpacity: 1,
-                strokeColor: '#ffffff',
-                strokeWeight: 3,
-              }}
+              position={coords}
+              title={title}
+              icon={window.google?.maps ? {
+                url: DESTINATION_PIN_ICON,
+                scaledSize: new window.google.maps.Size(38, 48),
+                anchor: new window.google.maps.Point(19, 46),
+              } : undefined}
             />
           )}
-          {coords && <MarkerF position={coords} label="Destination" />}
           {directions && (
             <DirectionsRenderer
               directions={directions}
@@ -292,7 +324,7 @@ export const IntegratedRouteMap: React.FC<{
             />
           )}
         </GoogleMap>
-      )}
+      </LoadScript>
 
       {/* Destination Info Card at bottom of AI Navigation */}
       <div className={`ai-route-dest-card${showDetails ? '' : ' collapsed'}`}>
@@ -346,10 +378,6 @@ export const IntegratedRouteMap: React.FC<{
             <button className="ai-route-btn primary" onClick={openDestinationPage}>
               <IonIcon icon={informationCircleOutline} />
               <span>View Details</span>
-            </button>
-            <button className="ai-route-btn secondary" onClick={openGoogleMaps}>
-              <IonIcon icon={navigateOutline} />
-              <span>Turn-by-Turn GPS</span>
             </button>
           </div>
         )}
@@ -510,6 +538,7 @@ const AIGuide: React.FC = () => {
   const history = useHistory();
   const routerLocation = useLocation();
   const {  user } = useAuth();
+  const { isGranted } = usePermissions();
 
   // ── State ──────────────────────────────────────────────────────────────────
 
@@ -525,7 +554,6 @@ const AIGuide: React.FC = () => {
   const [voiceSpeed, setVoiceSpeed]     = useState(1.0);
   const [showSettings, setShowSettings] = useState(false);
   const [isMuted, setIsMuted]           = useState(false);
-  const [voiceGender, setVoiceGender]   = useState<'female' | 'male'>('female');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [showErrorToast, setShowErrorToast] = useState(false);
   const [voiceActive, setVoiceActive]               = useState(false);  // true during a vibration pulse
@@ -539,7 +567,6 @@ const AIGuide: React.FC = () => {
   const [routeDestination, setRouteDestination] = useState<Destination | null>(null);
   const [routeOrigin, setRouteOrigin] = useState<{ lat: number; lng: number } | null>(null);
   const routeDragRef = useRef<{ startX: number; startY: number; originX: number; originY: number } | null>(null);
-  const routeDragPointerIdRef = useRef<number | null>(null);
   const routeDragMovedRef = useRef(false);
 
   // Destinations — raw Firestore docs, passed straight into askAIGuide()
@@ -568,12 +595,10 @@ const AIGuide: React.FC = () => {
   // Stable refs for values used inside callbacks/effects
   const isMutedRef      = useRef(isMuted);
   const voiceSpeedRef   = useRef(voiceSpeed);
-  const voiceGenderRef  = useRef(voiceGender);
   const messagesRef     = useRef(messages);
 
   useEffect(() => { isMutedRef.current    = isMuted;    }, [isMuted]);
   useEffect(() => { voiceSpeedRef.current  = voiceSpeed;  }, [voiceSpeed]);
-  useEffect(() => { voiceGenderRef.current = voiceGender; }, [voiceGender]);
   useEffect(() => { messagesRef.current    = messages;    }, [messages]);
 
   useEffect(() => {
@@ -629,7 +654,7 @@ const AIGuide: React.FC = () => {
   // ── Request user location once ────────────────────────────────────────────
 
   useEffect(() => {
-    if (!navigator.geolocation) return;
+    if (!navigator.geolocation || !isGranted('maps')) return;
     const watchId = navigator.geolocation.watchPosition(
       pos => {
         if (!mountedRef.current) return;
@@ -640,7 +665,7 @@ const AIGuide: React.FC = () => {
     );
 
     return () => navigator.geolocation.clearWatch(watchId);
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [isGranted('maps')]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── Fetch destinations ─────────────────────────────────────────────────────
   // Kept as raw Destination[] so it can be passed directly into askAIGuide(),
@@ -817,7 +842,7 @@ const AIGuide: React.FC = () => {
     speakTts(rawText, {
       id: String(messageIndex),
       rate: voiceSpeedRef.current,
-      gender: voiceGenderRef.current,
+      gender: 'female',
       muted: isMutedRef.current,
       lang: 'en-US',
       onEnd: () => {
@@ -896,8 +921,8 @@ const AIGuide: React.FC = () => {
       });
 
       const suggestedPlaces = response.recommendedDestinationIds
-        .map((id: string) => placesById.get(id))
-        .filter((p: PlaceSuggestion | undefined): p is PlaceSuggestion => !!p);
+        .map(id => placesById.get(id))
+        .filter((p): p is PlaceSuggestion => !!p);
 
       return { text: getDisplayReply(response.reply), places: suggestedPlaces, showRouteToId: response.showRouteToId };
     } catch (error) {
@@ -972,9 +997,7 @@ const AIGuide: React.FC = () => {
             ? (destinationCoords(explicitOriginDestination as RouteMapDestination) ?? null)
             : null;
           setRouteDestination(destination);
-          // A normal route follows the latest watched userLocation; only an
-          // explicitly requested origin should remain fixed.
-          setRouteOrigin(explicitOriginCoords);
+          setRouteOrigin(explicitOriginCoords ?? userLocation ?? null);
           setRouteMapOpen(true);
           setRouteMapMinimized(false);
           setRouteMapMaximized(false);
@@ -1031,6 +1054,7 @@ const AIGuide: React.FC = () => {
     lang: 'en-US',
     onFinalResult: handleFinalTranscript,
     onError: showError,
+    enabled: isGranted('voice'),
   });
 
   const toggleListening = useCallback(() => {
@@ -1066,14 +1090,8 @@ const AIGuide: React.FC = () => {
     stopSpeaking();
     if (user?.uid) recordDestinationView(user.uid, place.id);
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
-
-    const fullDestination = destinations.find(dest => dest.id === place.id) ?? null;
-    if (fullDestination) {
-      history.push(`/destination/${place.id}`, fullDestination);
-      return;
-    }
-
-    history.push(`/destination/${place.id}`);
+    const fullDestination = destinations.find(destination => destination.id === place.id);
+    history.push(`/destination/${place.id}`, fullDestination);
   }, [destinations, history, stopSpeaking, user]);
 
   // ── Message tap (play/pause) ───────────────────────────────────────────────
@@ -1112,11 +1130,6 @@ const AIGuide: React.FC = () => {
     }
   };
 
-  const openRouteMapFromMinimized = () => {
-    setRouteMapMinimized(false);
-    setRouteMapMaximized(false);
-  };
-
   const toggleRouteMapMaximized = () => {
     if (routeMapMaximized) {
       setRouteMapMaximized(false);
@@ -1126,17 +1139,8 @@ const AIGuide: React.FC = () => {
     }
   };
 
-  const handleRouteMapDragStart = (event: React.PointerEvent<HTMLElement>) => {
-    if (!routeMapOpen || !routeDestination) return;
-
-    const target = event.target as HTMLElement | null;
-    if (target && target !== event.currentTarget && target.closest('button, [role="button"], ion-button')) {
-      return;
-    }
-
-    routeDragMovedRef.current = false;
-    routeDragPointerIdRef.current = event.pointerId;
-    event.currentTarget.setPointerCapture(event.pointerId);
+  const handleRouteMapDragStart = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (!routeMapMinimized || routeMapMaximized) return;
     routeDragRef.current = {
       startX: event.clientX,
       startY: event.clientY,
@@ -1146,8 +1150,8 @@ const AIGuide: React.FC = () => {
     event.preventDefault();
   };
 
-  const handleRouteMapDragMove = (event: React.PointerEvent<HTMLElement>) => {
-    if (!routeDragRef.current) return;
+  const handleRouteMapDragMove = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (!routeMapMinimized || routeMapMaximized || !routeDragRef.current) return;
     const dx = event.clientX - routeDragRef.current.startX;
     const dy = event.clientY - routeDragRef.current.startY;
     if (Math.abs(dx) > 4 || Math.abs(dy) > 4) {
@@ -1159,11 +1163,7 @@ const AIGuide: React.FC = () => {
     });
   };
 
-  const handleRouteMapDragEnd = (event?: React.PointerEvent<HTMLElement>) => {
-    if (event && routeDragPointerIdRef.current !== null && event.currentTarget.hasPointerCapture(routeDragPointerIdRef.current)) {
-      event.currentTarget.releasePointerCapture(routeDragPointerIdRef.current);
-    }
-    routeDragPointerIdRef.current = null;
+  const handleRouteMapDragEnd = () => {
     routeDragRef.current = null;
   };
 
@@ -1173,33 +1173,29 @@ const AIGuide: React.FC = () => {
     setRouteMapMaximized(false);
   };
 
-  const reopenRouteMap = () => {
-    setRouteMapOpen(true);
-    setRouteMapMinimized(false);
-    setRouteMapMaximized(false);
-  };
-
   // ── Render ─────────────────────────────────────────────────────────────────
 
   return (
     <IonPage>
       {/* Header */}
-      <IonHeader className={routeMapMaximized ? 'route-map-title-hidden' : undefined}>
-        <IonToolbar>
-          <IonButtons slot="start">
-            <IonBackButton defaultHref="/Home" />
-          </IonButtons>
-          <IonTitle >
-            <div className="title">AI Pasig Guide</div>
-            <div className="subtitle">Assistant for Pasig City</div>
-          </IonTitle>
-          <IonButtons slot="end">
-            <IonButton fill="clear" onClick={() => setShowSettings(true)} aria-label="Open settings">
-              <IonIcon icon={settingsOutline} />
-            </IonButton>
-          </IonButtons>
-        </IonToolbar>
-      </IonHeader>
+      {!routeMapMaximized && (
+        <IonHeader className="ai-header">
+          <IonToolbar>
+            <IonButtons slot="start">
+              <IonBackButton defaultHref="/home" />
+            </IonButtons>
+            <IonTitle>
+              <div className="title">AI Pasig Guide</div>
+              <div className="subtitle">Assistant for Pasig City</div>
+            </IonTitle>
+            <IonButtons slot="end">
+              <IonButton fill="clear" onClick={() => setShowSettings(true)} aria-label="Open settings">
+                <IonIcon icon={settingsOutline} />
+              </IonButton>
+            </IonButtons>
+          </IonToolbar>
+        </IonHeader>
+      )}
 
       {/* Voice indicator overlay */}
       {isListening && (
@@ -1241,14 +1237,6 @@ const AIGuide: React.FC = () => {
                   if (e.detail.checked) stopSpeaking();
                 }}
               />
-            </IonItem>
-            <IonItem>
-              <IonLabel>Voice Gender</IonLabel>
-              <IonSelect value={voiceGender} onIonChange={e => setVoiceGender(e.detail.value)}>
-                <IonSelectOption value="any">Any</IonSelectOption>
-                <IonSelectOption value="male">Male</IonSelectOption>
-                <IonSelectOption value="female">Female</IonSelectOption>
-              </IonSelect>
             </IonItem>
             <IonItem>
               <IonLabel>Voice Speed</IonLabel>
@@ -1360,38 +1348,12 @@ const AIGuide: React.FC = () => {
             </div>
           ))}
 
-          {!routeMapOpen && routeDestination && (
-            <button
-              type="button"
-              className="ai-route-map-reopen-pill"
-              onClick={reopenRouteMap}
-              style={{
-                position: 'fixed',
-                right: '16px',
-                bottom: '100px',
-                zIndex: 2001,
-                border: '0',
-                borderRadius: '999px',
-                background: 'linear-gradient(135deg, #ffffff 0%, #eaf3ff 100%)',
-                color: '#0f172a',
-                fontWeight: 700,
-                fontSize: '13px',
-                padding: '10px 16px',
-                boxShadow: '0 10px 28px rgba(0, 0, 0, 0.18)',
-                cursor: 'pointer',
-              }}
-            >
-              <IonIcon icon={navigateOutline} />
-              <span style={{ marginLeft: '8px' }}>Reopen route</span>
-            </button>
-          )}
-
           {routeMapOpen && routeDestination && (
             <div
               className={`ai-route-map-overlay${routeMapMinimized ? ' minimized' : ''}${routeMapMaximized ? ' maximized' : ''}`}
-              style={routeMapOpen && routeDestination ? { left: routeMapPosition.x, top: routeMapPosition.y, right: 'auto', bottom: 'auto' } : undefined}
-              onPointerDown={routeMapOpen && routeDestination ? handleRouteMapDragStart : undefined}
-              onPointerMove={routeMapOpen && routeDestination ? handleRouteMapDragMove : undefined}
+              style={routeMapMinimized ? { left: routeMapPosition.x, top: routeMapPosition.y, right: 'auto', bottom: 'auto' } : undefined}
+              onPointerDown={routeMapMinimized ? handleRouteMapDragStart : undefined}
+              onPointerMove={routeMapMinimized ? handleRouteMapDragMove : undefined}
               onPointerUp={handleRouteMapDragEnd}
               onPointerLeave={handleRouteMapDragEnd}
               onClick={routeMapMinimized ? (event) => {
@@ -1403,42 +1365,23 @@ const AIGuide: React.FC = () => {
               } : undefined}
             >
               {routeMapMinimized ? (
-                <button
-                  type="button"
-                  className="ai-route-map-mini-pill"
-                  aria-label="Open route map"
-                  title="Open route map"
-                  onPointerDown={(event) => {
-                    event.stopPropagation();
-                    handleRouteMapDragStart(event);
-                  }}
-                  onPointerMove={(event) => {
-                    event.stopPropagation();
-                    handleRouteMapDragMove(event);
-                  }}
-                  onPointerUp={(event) => {
-                    event.stopPropagation();
-                    handleRouteMapDragEnd();
-                    if (!routeDragMovedRef.current) {
-                      openRouteMapFromMinimized();
-                    }
-                    routeDragMovedRef.current = false;
-                  }}
-                  onPointerLeave={() => {
-                    handleRouteMapDragEnd();
-                  }}
-                  onPointerCancel={() => {
-                    handleRouteMapDragEnd();
-                  }}
-                  onClick={(event) => {
-                    event.preventDefault();
-                  }}
-                >
-                  <IonIcon icon={navigateOutline} />
-                  <span>Open</span>
-                </button>
+                <div className="ai-route-map-mini-pill" aria-label="Expand route map">
+                  <IonIcon icon={navigateCircleOutline} />
+                  <span>Map</span>
+                </div>
               ) : (
                 <>
+                  <button
+                    className="ai-route-map-minimize"
+                    aria-label="Minimize route map"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setRouteMapMinimized(true);
+                      setRouteMapMaximized(false);
+                    }}
+                  >
+                    <IonIcon icon={removeOutline} />
+                  </button>
                   <button
                     className="ai-route-map-maximize"
                     aria-label={routeMapMaximized ? 'Restore route map size' : 'Maximize route map'}
@@ -1470,7 +1413,7 @@ const AIGuide: React.FC = () => {
             <div className="message-container ai" role="status" aria-live="polite">
               <img src={AI_AVATAR} alt="" className="profile-img" aria-hidden="true" />
               <div className="searching-state">
-                <IonIcon icon={search} className="searching-pulse" aria-hidden="true" />
+                <IonIcon icon={searchOutline} className="searching-pulse" aria-hidden="true" />
                 <span>Searching for places…</span>
               </div>
             </div>
@@ -1560,7 +1503,7 @@ const AIGuide: React.FC = () => {
             disabled={!canSend}
             aria-label="Send message"
           >
-            <IonIcon icon={send} />
+            <IonIcon icon={sendOutline} />
           </button>
         </div>
 

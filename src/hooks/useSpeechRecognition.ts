@@ -43,6 +43,8 @@ export interface UseSpeechRecognitionOptions {
   onStart?: () => void;
   /** Called when listening stops, for any reason */
   onEnd?: () => void;
+  /** Set to false to prevent voice recognition from starting (respects Privacy Settings) */
+  enabled?: boolean;
 }
 
 export interface UseSpeechRecognitionResult {
@@ -199,6 +201,10 @@ export function useSpeechRecognition(
   // ── start / stop ─────────────────────────────────────────────────────────
 
   const start = useCallback(async () => {
+    if (options.enabled === false) {
+      onErrorRef.current?.('Voice input is disabled in Privacy Settings.');
+      return;
+    }
     if (!isSupported) {
       onErrorRef.current?.('Voice input is not supported on this device.');
       return;
@@ -226,7 +232,7 @@ export function useSpeechRecognition(
         }
         const startPromise = NativeSpeechRecognition.start({
           language: lang,
-          partialResults: true,
+          partialResults: false,
           popup: false,
         });
         setIsListening(true);
@@ -239,12 +245,12 @@ export function useSpeechRecognition(
           updateTranscript(result.matches[0].trim());
           onFinalResultRef.current(result.matches[0].trim());
         }
-        // Keep the native session alive until the OS explicitly stops it or the
-        // user presses stop. Some Capacitor speech-recognition implementations
-        // resolve `start()` with a final transcript before the `listeningState`
-        // event arrives, so clearing `isListening` here prematurely kills the
-        // active capture instead of letting the user continue speaking.
-        setIsListening(true);
+        // Some Android WebView implementations may not reliably emit a
+        // `listeningState: stopped` event after the final result. Ensure the
+        // hook resets UI state so the UI can start another session.
+        setIsListening(false);
+        updateTranscript('');
+        onEndRef.current?.();
       } catch (err: any) {
         const message = err?.message ?? 'Could not start voice recognition. Please try again.';
         const busy = /busy|already|active/i.test(message);

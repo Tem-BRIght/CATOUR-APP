@@ -37,6 +37,10 @@
   padding: 8px 12px 24px;
 }
 
+.permissions-list ion-toggle {
+  touch-action: none;
+}
+
 .permission-item {
   --background: #ffffff;
   --border-color: #eef2f7;

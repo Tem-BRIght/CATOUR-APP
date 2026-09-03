@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React from 'react';
 import {
   IonPage,
   IonHeader,
@@ -12,28 +12,18 @@ import {
   IonToggle,
   IonIcon,
 } from '@ionic/react';
-import { Capacitor } from '@capacitor/core';
-import { PushNotifications } from '@capacitor/push-notifications';
-import { SpeechRecognition as NativeSpeechRecognition } from '@capacitor-community/speech-recognition';
 import {
   notificationsOutline,
   mapOutline,
   micOutline,
   cameraOutline,
   shieldCheckmarkOutline,
+  checkmarkOutline,
 } from 'ionicons/icons';
+import { usePermissions, PermissionKey } from '../../context/PermissionsContext';
 import './Permissions.css';
 
-type PermissionKey = 'notifications' | 'maps' | 'voice' | 'camera';
 
-const STORAGE_KEY = 'catour.permissions';
-
-const defaultPermissions: Record<PermissionKey, boolean> = {
-  notifications: true,
-  maps: true,
-  voice: true,
-  camera: false,
-};
 
 const permissionRows = [
   {
@@ -66,208 +56,22 @@ const permissionRows = [
   },
 ] as const;
 
-const readStoredPermissions = (): Partial<Record<PermissionKey, boolean>> => {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as Partial<Record<PermissionKey, boolean>>;
-    return parsed;
-  } catch {
-    return {};
-  }
-};
 
-const getNotificationPermission = async (): Promise<boolean> => {
-  if (Capacitor.isNativePlatform()) {
-    try {
-      const permission = await PushNotifications.checkPermissions();
-      return permission.receive === 'granted';
-    } catch {
-      return false;
-    }
-  }
 
-  if (!('Notification' in window)) return false;
-  return Notification.permission === 'granted';
-};
 
-const getMapsPermission = async (): Promise<boolean> => {
-  if (!navigator.geolocation) return false;
-
-  if ('permissions' in navigator && navigator.permissions?.query) {
-    try {
-      const status = await navigator.permissions.query({ name: 'geolocation' as PermissionName });
-      return status.state === 'granted';
-    } catch {
-      // continue to direct check below
-    }
-  }
-
-  return await new Promise<boolean>((resolve) => {
-    navigator.geolocation.getCurrentPosition(
-      () => resolve(true),
-      () => resolve(false),
-      { timeout: 2000 }
-    );
-  });
-};
-
-const getVoicePermission = async (): Promise<boolean> => {
-  if (Capacitor.isNativePlatform()) {
-    try {
-      const permission = await NativeSpeechRecognition.checkPermissions();
-      return permission.speechRecognition === 'granted';
-    } catch {
-      return false;
-    }
-  }
-
-  if (!navigator.mediaDevices?.getUserMedia) return false;
-
-  try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    stream.getTracks().forEach(track => track.stop());
-    return true;
-  } catch {
-    return false;
-  }
-};
-
-const getCameraPermission = async (): Promise<boolean> => {
-  if (!navigator.mediaDevices?.getUserMedia) return false;
-
-  try {
-    const stream = await navigator.mediaDevices.getUserMedia({ video: true });
-    stream.getTracks().forEach(track => track.stop());
-    return true;
-  } catch {
-    return false;
-  }
-};
-
-const getActualPermission = async (key: PermissionKey): Promise<boolean> => {
-  switch (key) {
-    case 'notifications':
-      return getNotificationPermission();
-    case 'maps':
-      return getMapsPermission();
-    case 'voice':
-      return getVoicePermission();
-    case 'camera':
-      return getCameraPermission();
-    default:
-      return false;
-  }
-};
-
-const requestPermission = async (key: PermissionKey): Promise<boolean> => {
-  switch (key) {
-    case 'notifications': {
-      if (Capacitor.isNativePlatform()) {
-        try {
-          const permission = await PushNotifications.requestPermissions();
-          return permission.receive === 'granted';
-        } catch {
-          return false;
-        }
-      }
-
-      if (!('Notification' in window)) return false;
-      const status = await Notification.requestPermission();
-      return status === 'granted';
-    }
-    case 'maps': {
-      if (!navigator.geolocation) return false;
-      return await new Promise<boolean>((resolve) => {
-        navigator.geolocation.getCurrentPosition(
-          () => resolve(true),
-          () => resolve(false),
-          { timeout: 10000 }
-        );
-      });
-    }
-    case 'voice': {
-      if (Capacitor.isNativePlatform()) {
-        try {
-          const permission = await NativeSpeechRecognition.requestPermissions();
-          return permission.speechRecognition === 'granted';
-        } catch {
-          return false;
-        }
-      }
-
-      if (!navigator.mediaDevices?.getUserMedia) return false;
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        stream.getTracks().forEach(track => track.stop());
-        return true;
-      } catch {
-        return false;
-      }
-    }
-    case 'camera': {
-      if (!navigator.mediaDevices?.getUserMedia) return false;
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({ video: true });
-        stream.getTracks().forEach(track => track.stop());
-        return true;
-      } catch {
-        return false;
-      }
-    }
-    default:
-      return false;
-  }
-};
 
 const Permissions: React.FC = () => {
-  const [permissions, setPermissions] = useState<Record<PermissionKey, boolean>>(defaultPermissions);
-  const [ready, setReady] = useState(false);
+  const { permissions, ready, toggle, request } = usePermissions();
 
-  useEffect(() => {
-    let cancelled = false;
-
-    const loadPermissions = async () => {
-      const stored = readStoredPermissions();
-      const nextState = { ...defaultPermissions, ...stored };
-
-      const refreshed = await Promise.all(
-        (Object.keys(defaultPermissions) as PermissionKey[]).map(async (key) => {
-          const granted = await getActualPermission(key);
-          return [key, granted] as const;
-        })
-      );
-
-      if (cancelled) return;
-
-      const merged = { ...nextState };
-      refreshed.forEach(([key, granted]) => {
-        merged[key] = granted;
-      });
-
-      setPermissions(merged);
-      setReady(true);
-    };
-
-    void loadPermissions();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!ready) return;
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(permissions));
-  }, [permissions, ready]);
-
-  const togglePermission = async (key: PermissionKey, nextValue: boolean) => {
+  const handleToggle = async (key: PermissionKey, nextValue: boolean) => {
     if (nextValue) {
-      const granted = await requestPermission(key);
-      setPermissions(prev => ({ ...prev, [key]: granted }));
-      return;
+      // Request actual OS permission
+      const granted = await request(key);
+      toggle(key, granted);
+    } else {
+      // Turn off — we can't revoke OS permissions, but we stop the app from using them
+      toggle(key, false);
     }
-
-    setPermissions(prev => ({ ...prev, [key]: false }));
   };
 
   return (
@@ -284,7 +88,7 @@ const Permissions: React.FC = () => {
       <IonContent className="permissions-page">
         <div className="permissions-header">
           <div className="permissions-header__icon">
-            <IonIcon icon={shieldCheckmarkOutline} />
+            <IonIcon icon={checkmarkOutline} />
           </div>
           <div>
             <h2>App permissions</h2>
@@ -305,7 +109,7 @@ const Permissions: React.FC = () => {
               <IonToggle
                 slot="end"
                 checked={permissions[key]}
-                onIonChange={event => void togglePermission(key, event.detail.checked)}
+                onIonChange={event => void handleToggle(key, event.detail.checked)}
                 aria-label={label}
               />
             </IonItem>

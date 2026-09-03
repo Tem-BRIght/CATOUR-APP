@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { useHistory, useLocation, useParams } from 'react-router-dom';
 import {
   IonContent, IonHeader, IonPage, IonTitle, IonToolbar,
@@ -7,19 +7,18 @@ import {
 } from '@ionic/react';
 import { collection, doc, getDoc, getDocs, limit, onSnapshot, orderBy, query } from 'firebase/firestore';
 import {
-  arrowBack, location as locationIcon, star, shareSocial,
-  heart, heartOutline, time, cash, people, car, refresh,
-  chevronForward, create, chevronBack, chevronForwardOutline,
-  calendarOutline,
-  leafOutline
+  arrowBackOutline, location as locationIcon, star, shareOutline,
+  heart, heartOutline, cashOutline, people, peopleOutline, carOutline, refresh,
+  chevronForward, chevronForwardOutline, createOutline, chevronBackOutline, chevronDownOutline,
+  calendarOutline, time, playOutline
 } from 'ionicons/icons';
 
 
 import {
+  LoadScript,
   GoogleMap,
   MarkerF,
   DirectionsRenderer,
-  useJsApiLoader,
 } from '@react-google-maps/api';
 import { firestore } from '../../../firebase';
 import { Destination, InfoBlock } from '../../../types';
@@ -36,6 +35,7 @@ import { getProfilePicCache } from '../../../utils/profileImageStorage';
 import './DestinationDetail.css';
 import WriteReviewModal from './writeReview/WriteReviewModal';
 import { Share } from '@capacitor/share';
+import { buildDirectionsRequest, resolveDestinationCoordinates } from '../../../utils/directions';
 
 interface NearbyAttraction { name: string; distance: string; icon?: string; }
 // Live review shape from Firestore subcollection
@@ -89,10 +89,6 @@ const DestinationDetail: React.FC = () => {
   const id   = routeId || qrId;
   const { user } = useAuth();
   const { coords, locationError: locationGpsError } = useUserLocation();
-  const { isLoaded: mapsLoaded } = useJsApiLoader({
-    id: 'catour-google-maps',
-    googleMapsApiKey: import.meta.env.VITE_GOOGLE_MAPS_API_KEY,
-  });
 
   const [dest, setDest] = useState<Destination | null>((location.state as Destination) || null);
 
@@ -122,7 +118,7 @@ const DestinationDetail: React.FC = () => {
   const [deletingReviewId, setDeletingReviewId] = useState<string | null>(null);
   // Reply state: maps review id → { open: bool, text: string, submitting: bool }
   const [replyMap, setReplyMap] = useState<Record<string, { open: boolean; text: string; submitting: boolean }>>({}); 
-  // Lightbox: unified gallery of destination + review photos
+  // Lightbox for the currently selected photo source
   const [lightbox, setLightbox] = useState<{ photos: GalleryPhoto[]; index: number } | null>(null);
   const [watchId, setWatchId] = useState<number | null>(null);
 
@@ -476,6 +472,63 @@ const DestinationDetail: React.FC = () => {
     return '#1a8fe3';                           // blue
   };
 
+  const routeFromCurrentLocation = useCallback((latitude: number, longitude: number, activeMode: 'walking' | 'driving') => {
+    if (!dest) return;    const destination = resolveDestinationCoordinates(dest);
+    if (!destination) {
+      setRouteError('Destination location is unavailable right now.');
+      return;
+    }
+
+    if (!window.google?.maps?.DirectionsService) {
+      setRouteError('Google Maps is still loading. Please try again.');
+      return;
+    }
+
+    try {
+    const service = new google.maps.DirectionsService();
+    const request = buildDirectionsRequest({ latitude, longitude }, destination, activeMode);
+
+    service.route(request, (result, status) => {
+      setLoadingLocation(false);
+
+      if (status === google.maps.DirectionsStatus.OK && result) {
+        const leg = result.routes?.[0]?.legs?.[0];
+        setRouteResult(result);
+        setRouteInfo({
+          distance: leg?.distance?.text ?? '—',
+          duration: leg?.duration?.text ?? '—',
+        });
+        setRouteActive(true);
+        setRouteError('');
+
+        if (mapInstanceRef.current) {
+          const bounds = new google.maps.LatLngBounds();
+          bounds.extend({ lat: latitude, lng: longitude });
+          bounds.extend(destination);
+          result.routes[0]?.overview_path?.forEach(point => bounds.extend(point));
+
+          if (!bounds.isEmpty()) {
+            mapInstanceRef.current.fitBounds(bounds, {
+              top: 48,
+              bottom: 48,
+              left: 48,
+              right: 48,
+            });
+          }
+        }
+        return;
+      }
+
+      console.error('[DestinationDetail] Directions request failed:', status, result);
+      setRouteError('Could not load directions. Please try again.');
+    });
+    } catch (err) {
+      console.warn('[DestinationDetail] DirectionsService not available:', err);
+      setLoadingLocation(false);
+      setRouteError('Google Maps is not ready yet. Please try again.');
+    }
+  }, [dest]);
+
   const handleGetDirections = (mode?: 'walking' | 'driving') => {
     if (!dest) return;
     const activeMode = mode ?? navMode;
@@ -483,11 +536,6 @@ const DestinationDetail: React.FC = () => {
       setRouteError('Choose Walk/Drive before getting directions.');
       return;
     }
-
-    const raw = dest as any;
-    const destLat = raw.location?.lat ?? raw.locationCoords?.lat ?? 14.5776;
-    const destLng = raw.location?.lng ?? raw.locationCoords?.lng ?? 121.0858;
-    const destination = { lat: destLat, lng: destLng };
 
     setRouteError('');
     setRouteInfo(null);
@@ -501,49 +549,14 @@ const DestinationDetail: React.FC = () => {
       setWatchId(null);
     }
 
-    const routeFrom = (latitude: number, longitude: number) => {
-      const service = new google.maps.DirectionsService();
-      const request: google.maps.DirectionsRequest = {
-        origin: { lat: latitude, lng: longitude },
-        destination,
-        travelMode: activeMode === 'walking'
-          ? google.maps.TravelMode.WALKING
-          : google.maps.TravelMode.DRIVING,
-        unitSystem: google.maps.UnitSystem.METRIC,
-      };
-
-      service.route(request, (result, status) => {
-        setLoadingLocation(false);
-        if (status === google.maps.DirectionsStatus.OK && result) {
-          const leg = result.routes?.[0]?.legs?.[0];
-          setRouteResult(result);
-          setRouteInfo({
-            distance: leg?.distance?.text ?? '—',
-            duration: leg?.duration?.text ?? '—',
-          });
-          setRouteActive(true);
-          if (mapInstanceRef.current) {
-            mapInstanceRef.current.fitBounds(new google.maps.LatLngBounds(), {
-              top: 40,
-              bottom: 40,
-              left: 40,
-              right: 40,
-            });
-          }
-        } else {
-          console.error('[DestinationDetail] Directions request failed:', status, result);
-          setRouteError('Could not load directions. Please try again.');
-        }
-      });
-    };
-
-    if (coords?.latitude && coords?.longitude) {
-      routeFrom(coords.latitude, coords.longitude);
+    if (coords?.latitude != null && coords?.longitude != null) {
+      routeFromCurrentLocation(coords.latitude, coords.longitude, activeMode);
+      return;
     }
 
     const watchHandle = navigator.geolocation.watchPosition(
       (position) => {
-        routeFrom(position.coords.latitude, position.coords.longitude);
+        routeFromCurrentLocation(position.coords.latitude, position.coords.longitude, activeMode);
       },
       (err) => {
         console.error('Geolocation error:', err);
@@ -554,6 +567,11 @@ const DestinationDetail: React.FC = () => {
     );
     setWatchId(watchHandle);
   };
+
+  useEffect(() => {
+    if (!routeActive || !navMode || !dest || coords?.latitude == null || coords?.longitude == null) return;
+    routeFromCurrentLocation(coords.latitude, coords.longitude, navMode);
+  }, [coords?.latitude, coords?.longitude, routeActive, navMode, dest, routeFromCurrentLocation]);
 
   // ── Clear route & reset map to destination ───────────────────────────────
   const handleClearRoute = () => {
@@ -967,9 +985,6 @@ const DestinationDetail: React.FC = () => {
         allowVenueReply: r.allowVenueReply ?? true,
       }));
 
-  const officialGallery: string[] = Array.from(new Set((d.images?.length ? d.images : (d.photoGallery?.length ? d.photoGallery : [destImageUrl].filter(Boolean))).filter(Boolean)));
-  const visitorGallery: string[] = Array.from(new Set(reviews.flatMap((rev) => rev.photos || []).filter(Boolean)));
-
   // ── Live straight-line distance (updates as user moves via watchPosition) ─
   const destLat = d.location?.lat || d.locationCoords?.lat;
   const destLng = d.location?.lng || d.locationCoords?.lng;
@@ -984,12 +999,12 @@ const DestinationDetail: React.FC = () => {
         <IonToolbar className="dd-toolbar">
           <IonButtons slot="start">
             <IonButton className="dd-icon-btn" onClick={handleBack}>
-              <IonIcon icon={arrowBack} />
+              <IonIcon icon={arrowBackOutline} />
             </IonButton>
           </IonButtons>
           <IonButtons slot="end">
             <IonButton className="dd-icon-btn" onClick={handleShare}>
-              <IonIcon icon={shareSocial} />
+              <IonIcon icon={shareOutline} />
             </IonButton>
             <IonButton className="dd-icon-btn" onClick={handleFavoriteToggle} disabled={favLoading}>
               <IonIcon icon={isFavorite ? heart : heartOutline} className={isFavorite ? 'heart-active' : ''} />
@@ -1019,7 +1034,7 @@ const DestinationDetail: React.FC = () => {
                   if (target) target.scrollIntoView({ behavior: 'smooth', inline: 'center' });
                 }}
               >
-                <IonIcon icon={chevronBack} />
+                <IonIcon icon={chevronBackOutline} />
               </button>
               <button
                 className="dd-slide-btn dd-slide-next"
@@ -1065,9 +1080,9 @@ const DestinationDetail: React.FC = () => {
           <div className="dd-meta-list">
             {destAddress  && <div className="dd-meta-item"><IonIcon icon={locationIcon} className="dd-meta-icon" /><span>{destAddress}</span></div>}
             {hours        && <div className="dd-meta-item"><IonIcon icon={time}         className="dd-meta-icon" /><span>{hours}</span></div>}
-            {admission    && <div className="dd-meta-item"><IonIcon icon={cash}         className="dd-meta-icon" /><span>{admission}</span></div>}
+            {admission    && <div className="dd-meta-item"><IonIcon icon={cashOutline}         className="dd-meta-icon" /><span>{admission}</span></div>}
             {suitableFor  && <div className="dd-meta-item"><IonIcon icon={people}       className="dd-meta-icon" /><span>{suitableFor}</span></div>}
-            {parking      && <div className="dd-meta-item"><IonIcon icon={car}          className="dd-meta-icon" /><span>{parking}</span></div>}
+            {parking      && <div className="dd-meta-item"><IonIcon icon={carOutline}          className="dd-meta-icon" /><span>{parking}</span></div>}
             {lastUpdated  && <div className="dd-meta-item"><IonIcon icon={refresh}      className="dd-meta-icon" /><span>Last Updated: {lastUpdated}</span></div>}
           </div>
 
@@ -1190,7 +1205,7 @@ const DestinationDetail: React.FC = () => {
                         <span className="dd-nearby-dist">{distText}</span>
                       </div>
                       {isDestination && (
-                        <IonIcon icon={chevronForward} className="dd-nearby-arrow" />
+                        <IonIcon icon={chevronForwardOutline} className="dd-nearby-arrow" />
                       )}
                     </div>
                   );
@@ -1208,7 +1223,7 @@ const DestinationDetail: React.FC = () => {
                 <span className="dd-review-count">({reviewCount} reviews)</span>
               </div>
               <button className="dd-write-review-btn" onClick={() => setShowReviewModal(true)}>
-                <IonIcon icon={create} />Write Review
+                <IonIcon icon={createOutline} />Write Review
               </button>
             </div>
 
@@ -1427,43 +1442,40 @@ const DestinationDetail: React.FC = () => {
             )}
           </ProseSection>
 
-          {officialGallery.length > 0 && (
-            <ProseSection title="Destination Gallery">
-              <div className="dd-gallery-grid">
-                {officialGallery.slice(0, 6).map((src: string, i: number) => (
-                  <img
-                    key={`official-${i}`}
-                    src={src}
-                    alt={`Official gallery ${i + 1}`}
-                    className="dd-gallery-img"
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => setLightbox({ photos: officialGallery.map(url => ({ url })), index: i })}
-                    onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') setLightbox({ photos: officialGallery.map(url => ({ url })), index: i }); }}
-                  />
-                ))}
-              </div>
-            </ProseSection>
-          )}
+          {(() => {
+            const destinationPhotos = Array.from(new Set(
+              (photoGallery.length > 0 ? photoGallery : images).filter(Boolean)
+            ));
+            const visitorPhotos = Array.from(new Set(
+              reviews.flatMap(review => review.photos || []).filter(Boolean)
+            ));
 
-          {visitorGallery.length > 0 && (
-            <ProseSection title="Visitor Updates / Memories">
-              <div className="dd-gallery-grid">
-                {visitorGallery.slice(0, 6).map((src: string, i: number) => (
-                  <img
-                    key={`visitor-${i}`}
-                    src={src}
-                    alt={`Visitor memory ${i + 1}`}
-                    className="dd-gallery-img"
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => setLightbox({ photos: visitorGallery.map(url => ({ url })), index: i })}
-                    onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') setLightbox({ photos: visitorGallery.map(url => ({ url })), index: i }); }}
-                  />
-                ))}
-              </div>
-            </ProseSection>
-          )}
+            const renderGallery = (photos: string[], label: string) => (
+              <ProseSection title={label}>
+                <div className="dd-gallery-grid">
+                  {photos.slice(0, 6).map((src: string, i: number) => (
+                    <img
+                      key={i}
+                      src={src}
+                      alt={`${label} ${i + 1}`}
+                      className="dd-gallery-img"
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => setLightbox({ photos: photos.map(url => ({ url })), index: i })}
+                      onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') setLightbox({ photos: photos.map(url => ({ url })), index: i }); }}
+                    />
+                  ))}
+                </div>
+              </ProseSection>
+            );
+
+            return (
+              <>
+                {destinationPhotos.length > 0 && renderGallery(destinationPhotos, 'Destination Photos')}
+                {visitorPhotos.length > 0 && renderGallery(visitorPhotos, 'Visitor Photos')}
+              </>
+            );
+          })()}
           <div className="dd-spacer" />
         </div>
 
@@ -1486,7 +1498,7 @@ const DestinationDetail: React.FC = () => {
                       <span className="itin-day-theme">{day.theme}</span>
                     </div>
                     <div className="itin-slots">
-                      {day.slots.map((slot: typeof day.slots[number], si: number) => (
+                      {day.slots.map((slot, si) => (
                         <div key={si} className="itin-slot">
                           <div className="itin-slot-time-col">
                             <span className="itin-slot-time">{slot.time}</span>
@@ -1521,7 +1533,11 @@ const DestinationDetail: React.FC = () => {
           <IonHeader><IonToolbar><IonTitle>{destName} Location</IonTitle><IonButtons slot="end"><IonButton onClick={() => setShowMap(false)}>Close</IonButton></IonButtons></IonToolbar></IonHeader>
           <IonContent scrollY={false}>
             <div className="map-container">
-              {mapsLoaded && destCenter && (
+              <LoadScript
+                googleMapsApiKey={import.meta.env.VITE_GOOGLE_MAPS_API_KEY}
+                loadingElement={<div style={{ display: 'none' }} />}
+              >
+                {destCenter && (
                   <GoogleMap
                     mapContainerStyle={{ width: '100%', height: '100%' }}
                     center={destCenter}
@@ -1546,20 +1562,6 @@ const DestinationDetail: React.FC = () => {
                       position={destCenter}
                       title={destName}
                     />
-                    {coords && (
-                      <MarkerF
-                        position={{ lat: coords.latitude, lng: coords.longitude }}
-                        title="Your current location"
-                        icon={{
-                          path: 0 as google.maps.SymbolPath,
-                          scale: 9,
-                          fillColor: '#1677ff',
-                          fillOpacity: 1,
-                          strokeColor: '#ffffff',
-                          strokeWeight: 3,
-                        }}
-                      />
-                    )}
                     {routeResult && (
                       <DirectionsRenderer
                         directions={routeResult}
@@ -1574,7 +1576,8 @@ const DestinationDetail: React.FC = () => {
                       />
                     )}
                   </GoogleMap>
-              )}
+                )}
+              </LoadScript>
             </div>
           </IonContent>
           <IonFooter className="ion-no-border">
@@ -1583,7 +1586,18 @@ const DestinationDetail: React.FC = () => {
               <div className="nav-mode-tabs">
                 <button
                   className={`nav-mode-tab ${navMode === 'walking' ? 'active walking' : ''}`}
-                  onClick={() => { setNavMode('walking'); setRouteError(''); setRouteInfo(null); }}
+                  onClick={() => {
+                    const nextMode: 'walking' | 'driving' = 'walking';
+                    setNavMode(nextMode);
+                    setRouteError('');
+                    setRouteInfo(null);
+                    setRouteResult(null);
+                    if (routeActive && coords?.latitude != null && coords?.longitude != null) {
+                      routeFromCurrentLocation(coords.latitude, coords.longitude, nextMode);
+                    } else {
+                      handleGetDirections(nextMode);
+                    }
+                  }}
                   disabled={loadingLocation}
                 >
                   <span className="nav-mode-icon">🚶</span>
@@ -1591,7 +1605,18 @@ const DestinationDetail: React.FC = () => {
                 </button>
                 <button
                   className={`nav-mode-tab ${navMode === 'driving' ? 'active driving' : ''}`}
-                  onClick={() => { setNavMode('driving'); setRouteError(''); setRouteInfo(null); }}
+                  onClick={() => {
+                    const nextMode: 'walking' | 'driving' = 'driving';
+                    setNavMode(nextMode);
+                    setRouteError('');
+                    setRouteInfo(null);
+                    setRouteResult(null);
+                    if (routeActive && coords?.latitude != null && coords?.longitude != null) {
+                      routeFromCurrentLocation(coords.latitude, coords.longitude, nextMode);
+                    } else {
+                      handleGetDirections(nextMode);
+                    }
+                  }}
                   disabled={loadingLocation}
                 >
                   <span className="nav-mode-icon">🚗</span>

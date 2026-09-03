@@ -4,20 +4,18 @@ import {
   IonContent, IonHeader, IonPage, IonToolbar,
   IonSearchbar, IonButtons, IonButton, IonIcon,
   IonGrid, IonRow, IonCol, IonCard,
-  IonImg, IonAvatar, IonToast, IonAlert,
+  IonImg, IonAvatar, IonToast,
 } from '@ionic/react';
-import { App } from '@capacitor/app';
-import { Capacitor } from '@capacitor/core';
 import { useHistory } from 'react-router-dom';
 import {
-  search, personCircle, notifications,
+  search, searchOutline, personOutline, notificationsOutline,
   location, star, heart, heartOutline,
-  cloudOfflineOutline,
 } from 'ionicons/icons';
-import { collection, doc, limit, onSnapshot, query } from 'firebase/firestore';
+import { collection, doc, getDocs, limit, onSnapshot, orderBy, query } from 'firebase/firestore';
 import { firestore } from '../../firebase';
 import { useAuth } from '../../context/AuthContext';
 import {
+  subscribeRecommendedDestinations,
   subscribePopularDestinations,
 } from '../../services/destinationService';
 import { AppNotification, subscribeNotifications } from '../../services/notificationsService';
@@ -26,6 +24,8 @@ import { Destination } from '../../types';
 import { useUserLocation } from '../../services/useUserLocation';
 import { formatDistance } from '../../services/distance';
 import { useProximityAI } from '../../context/Proximityaicontext';
+import OfflineBanner from '../../components/OfflineBanner';
+import { SkeletonHome } from '../../components/Skeleton';
 import './Home.css';
 
 
@@ -46,51 +46,16 @@ const Home: React.FC = () => {
   const [favorites, setFavorites]     = useState<Set<string>>(new Set());
   const [recommended, setRecommended] = useState<Destination[]>([]);
   const [popular, setPopular]         = useState<Destination[]>([]);
+  const [isLoading, setIsLoading]     = useState(true);
   const [unreadCount, setUnreadCount] = useState(0);
   const [toastMsg, setToastMsg]       = useState('');
-  const [showExitAlert, setShowExitAlert] = useState(false);
   // rank map: destination title → rank number (1 = most visited)
   const [visitRanks, setVisitRanks]   = useState<Map<string, number>>(new Map());
-  // ── Offline detection ────────────────────────────────────────────────────
-  const [isOffline, setIsOffline] = useState(typeof navigator !== 'undefined' ? !navigator.onLine : false);
-
-  useEffect(() => {
-    const handleOnline  = () => setIsOffline(false);
-    const handleOffline = () => setIsOffline(true);
-
-    window.addEventListener('online', handleOnline);
-    window.addEventListener('offline', handleOffline);
-
-    return () => {
-      window.removeEventListener('online', handleOnline);
-      window.removeEventListener('offline', handleOffline);
-    };
-  }, []);
 
   // ── auth guard ──────────────────────────────────────────────────────────
   useEffect(() => {
     if (!authLoading && !isAuthenticated) history.replace('/login');
   }, [isAuthenticated, authLoading, history]);
-
-  useEffect(() => {
-    if (!Capacitor.isNativePlatform()) return;
-
-    const backButtonListener = App.addListener('backButton', ({ canGoBack }) => {
-      const currentPath = history.location.pathname.toLowerCase();
-      const isHomeRoot = currentPath === '/home' || currentPath === '/';
-
-      if (canGoBack && !isHomeRoot) {
-        history.goBack();
-        return;
-      }
-
-      setShowExitAlert(true);
-    });
-
-    return () => {
-      void backButtonListener.then((listener) => listener.remove());
-    };
-  }, [history]);
 
   // ── profile ─────────────────────────────────────────────────────────────
   useEffect(() => {
@@ -113,32 +78,49 @@ const Home: React.FC = () => {
   }, [authLoading, isAuthenticated, user?.uid]);
 
   // ── real-time destinations ───────────────────────────────────────────────
-  // Both sections use the same collection, so derive them from one listener.
+  // Both sections subscribe independently so either can refresh without
+  // affecting the other.
   useEffect(() => {
     if (authLoading || !isAuthenticated) return;
 
-    const unsubscribe = subscribePopularDestinations((data) => {
-      const destinations = data ?? [];
-      setPopular(destinations);
-      setRecommended(
-        destinations
-          .sort((a, b) => Number((b as any).recommended) - Number((a as any).recommended) || (b.rating || 0) - (a.rating || 0))
-          .slice(0, 20),
-      );
+    let firstRec = true;
+    let firstPop = true;
+
+    const unsubRec = subscribeRecommendedDestinations((data) => {
+      setRecommended(data ?? []);
+      if (firstRec) { firstRec = false; checkLoadingDone(); }
     });
 
-    return () => unsubscribe();
+    const unsubPop = subscribePopularDestinations((data) => {
+      setPopular(data ?? []);
+      if (firstPop) { firstPop = false; checkLoadingDone(); }
+    });
+
+    const checkLoadingDone = () => {
+      if (!firstRec && !firstPop) setIsLoading(false);
+    };
+
+    return () => {
+      unsubRec();
+      unsubPop();
+    };
   }, [authLoading, isAuthenticated]);
 
-  // ── real-time visit ranks ────────────────────────────────────────────────
-  // Listen to the visits collection live so the #rank ribbons update whenever
-  // a new QR scan is recorded anywhere in the app.
+  // ── visit ranks (one-shot fetch + periodic refresh) ──────────────────────
+  // Visit ranks change infrequently and don't warrant a real-time listener on
+  // up to 500 docs. A one-shot read on mount + a 5-minute refresh keeps the
+  // #ribbons current without Firestore listener overhead.
   useEffect(() => {
     if (authLoading || !isAuthenticated) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
 
-    const unsubscribe = onSnapshot(
-      query(collection(firestore, 'visits'), limit(500)),
-      (snap) => {
+    const fetchRanks = async () => {
+      try {
+        const snap = await getDocs(
+          query(collection(firestore, 'visits'), orderBy('createdAt', 'desc'), limit(500)),
+        );
+        if (cancelled) return;
         const countMap = new Map<string, number>();
         snap.forEach(d => {
           const name: string = (d.data() as any).destinationTop ?? '';
@@ -148,12 +130,19 @@ const Home: React.FC = () => {
         const rankMap = new Map<string, number>();
         ranked.forEach(([name], i) => rankMap.set(name, i + 1));
         setVisitRanks(rankMap);
-      },
-      (err) => console.error('[Home] visits onSnapshot error:', err),
-    );
+      } catch (err) {
+        console.error('[Home] visit ranks fetch error:', err);
+      }
+    };
+
+    fetchRanks();
+    // Refresh every 5 minutes instead of a continuous listener
+    const REFRESH_MS = 5 * 60 * 1000;
+    timer = setInterval(fetchRanks, REFRESH_MS);
 
     return () => {
-      unsubscribe();
+      cancelled = true;
+      if (timer) clearInterval(timer);
     };
   }, [authLoading, isAuthenticated]);
 
@@ -243,7 +232,7 @@ const Home: React.FC = () => {
     // pointercancel well before LONG_PRESS_MS elapses, so the timer below
     // never gets to run — every press resolves as a tap no matter how long
     // you actually hold it.
-    e.preventDefault();
+    if (e.cancelable) e.preventDefault();
     e.currentTarget.setPointerCapture?.(e.pointerId);
     longPressFiredRef.current = false;
     longPressTimerRef.current = setTimeout(() => {
@@ -278,7 +267,7 @@ const Home: React.FC = () => {
             <IonButton fill="clear" aria-label="Notifications"
               onClick={() => history.push('/notifications')}>
               {unreadCount > 0 && <span className="notification-badge" />}
-              <IonIcon icon={notifications} />
+              <IonIcon icon={notificationsOutline} />
             </IonButton>
           </IonButtons>
 
@@ -303,19 +292,14 @@ const Home: React.FC = () => {
                   ? <IonAvatar className="profile-pic">
                       <img src={profilePic} alt="Profile" />
                     </IonAvatar>
-                  : <IonIcon icon={personCircle} className="default-profile-icon" />}
+                  : <IonIcon icon={personOutline} className="default-profile-icon" />}
               </div>
             </IonButton>
           </IonButtons>
         </IonToolbar>
       </IonHeader>
 
-      {isOffline && (
-        <div className="offline-banner" role="status" aria-live="polite">
-          <IonIcon icon={cloudOfflineOutline} />
-          <span>You're offline — showing saved content. Some info may be out of date.</span>
-        </div>
-      )}
+      <OfflineBanner />
 
       <IonContent fullscreen>
         {/* AI guide FAB — tap opens AI Guide, long-press (600ms) starts a normal AI conversation */}
@@ -342,7 +326,18 @@ const Home: React.FC = () => {
           </div>
 
           <div className="horizontal-scroll">
-            {recommended.length === 0 ? (
+            {isLoading ? (
+              Array.from({ length: 3 }).map((_, i) => (
+                <div key={i} className="skeleton-card-horizontal">
+                  <div className="skeleton-block skeleton-card-image" style={{ height: '152px', borderRadius: '16px 16px 0 0' }} />
+                  <div style={{ padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                    <div className="skeleton-text" style={{ width: '50%', height: '10px' }} />
+                    <div className="skeleton-text" style={{ width: '70%', height: '14px' }} />
+                    <div className="skeleton-text" style={{ width: '45%', height: '10px' }} />
+                  </div>
+                </div>
+              ))
+            ) : recommended.length === 0 ? (
               <p className="no-data-message">No recommendations yet.</p>
             ) : recommended
                 .filter(place =>
@@ -355,6 +350,14 @@ const Home: React.FC = () => {
                 <div className="image-container">
                   <IonImg src={place.imageUrl || place.image} alt={place.title || place.name} />
                   {place.category && <span className="card-category-tag">{place.category}</span>}
+                  <div
+                    className="heart-icon"
+                    role="button"
+                    aria-label={favorites.has(place.id) ? 'Remove from favorites' : 'Add to favorites'}
+                    onClick={e => handleFavoriteToggle(place, e)}
+                  >
+                    <IonIcon icon={favorites.has(place.id) ? heart : heartOutline} />
+                  </div>
                 </div>
                 <div className="card-body">
                   <div className="card-location">
@@ -389,7 +392,20 @@ const Home: React.FC = () => {
 
           <IonGrid className="popular-grid">
             <IonRow>
-              {popular.length === 0 ? (
+              {isLoading ? (
+                Array.from({ length: 4 }).map((_, i) => (
+                  <IonCol key={i} size="6" size-md="10" style={{ display: 'flex', justifyContent: 'center' }}>
+                    <div className="skeleton-card" style={{ height: '220px', width: '100%', maxWidth: '300px' }}>
+                      <div className="skeleton-block skeleton-card-image" style={{ height: '138px' }} />
+                      <div style={{ padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                        <div className="skeleton-text" style={{ width: '80%', height: '13px' }} />
+                        <div className="skeleton-text" style={{ width: '40%', height: '11px' }} />
+                        <div className="skeleton-text" style={{ width: '50%', height: '11px' }} />
+                      </div>
+                    </div>
+                  </IonCol>
+                ))
+              ) : popular.length === 0 ? (
                 <p className="no-data-message">
                   No popular destinations yet.
                 </p>
@@ -443,26 +459,6 @@ const Home: React.FC = () => {
             </IonRow>
           </IonGrid>
         </section>
-
-        <IonAlert
-          isOpen={showExitAlert}
-          header="Exit application?"
-          message="Do you want to exit the application?"
-          buttons={[
-            { text: 'No', role: 'cancel', handler: () => setShowExitAlert(false) },
-            {
-              text: 'Yes',
-              handler: async () => {
-                setShowExitAlert(false);
-                if (Capacitor.isNativePlatform()) {
-                  await App.exitApp();
-                  return;
-                }
-                window.close();
-              },
-            },
-          ]}
-        />
 
         <IonToast
           isOpen={!!toastMsg}

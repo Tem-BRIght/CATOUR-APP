@@ -11,20 +11,16 @@ import {
   IonSpinner,
   IonIcon,
   IonButton,
-  IonList,
-  IonItem,
-  IonLabel,
-  IonAvatar,
-  IonImg,
 } from '@ionic/react';
-import { personOutline, calendarOutline, timeOutline, mapOutline, checkmarkCircle, navigateCircleOutline, briefcaseOutline, locationOutline, peopleOutline } from 'ionicons/icons';
+import { personOutline, calendarOutline, timeOutline, mapOutline, checkmarkCircle, navigateCircleOutline, briefcaseOutline, locationOutline } from 'ionicons/icons';
 import { useAuth } from '../../context/AuthContext';
-import { getSession, subscribeSession } from '../../services/sessionService';
+import { getSession, subscribeSession, cancelJoinedSession } from '../../services/sessionService';
 import type { TourSession } from '../../services/sessionService';
 import { collection, getDocs, documentId, query, where } from 'firebase/firestore';
 import { firestore } from '../../firebase';
-import { DirectionsRenderer, GoogleMap, MarkerF, useJsApiLoader } from '@react-google-maps/api';
+import { DirectionsRenderer, LoadScript, GoogleMap, MarkerF } from '@react-google-maps/api';
 import { useUserLocation } from '../../services/useUserLocation';
+import OfflineBanner from '../../components/OfflineBanner';
 import './TourSession.css';
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -72,62 +68,49 @@ const TourStopsMap: React.FC<{
   height?: number;
 }> = ({ stops, guideLocation, routeOrigin, routeDestination, height = 200 }) => {
   const mapRef = useRef<google.maps.Map | null>(null);
-  const { isLoaded: mapsLoaded } = useJsApiLoader({
-    id: 'catour-google-maps',
-    googleMapsApiKey: import.meta.env.VITE_GOOGLE_MAPS_API_KEY,
-  });
   const [directions, setDirections] = useState<google.maps.DirectionsResult | null>(null);
   const points = [
     ...stops.map((stop) => ({ lat: stop.lat, lng: stop.lng })),
     ...(guideLocation ? [guideLocation] : []),
   ].filter((point) => Number.isFinite(point.lat) && Number.isFinite(point.lng));
 
-  if (points.length === 0) return null;
-
-  const center = points[0];
-  const fitMapToPoints = () => {
-    const map = mapRef.current;
-    if (!map) return;
-
-    if (points.length === 1) {
-      map.setCenter(points[0]);
-      map.setZoom(14);
-      return;
-    }
-
-    const bounds = new google.maps.LatLngBounds();
-    points.forEach((point) => bounds.extend(point));
-    map.fitBounds(bounds, { top: 30, bottom: 30, left: 30, right: 30 });
-  };
-
-  const handleMapLoad = (map: google.maps.Map) => {
-    mapRef.current = map;
-    fitMapToPoints();
-  };
-
   useEffect(() => {
-    if (!routeOrigin || !routeDestination || !window.google?.maps) {
+    if (!routeOrigin || !routeDestination || !window.google?.maps?.DirectionsService) {
       setDirections(null);
       return;
     }
 
-    new google.maps.DirectionsService().route({
-      origin: routeOrigin,
-      destination: routeDestination,
-      travelMode: google.maps.TravelMode.WALKING,
-    }, (result, status) => {
-      if (status === google.maps.DirectionsStatus.OK && result) setDirections(result);
-      else setDirections(null);
-    });
+    try {
+      const directionsService = new google.maps.DirectionsService();
+      directionsService.route({
+        origin: routeOrigin,
+        destination: routeDestination,
+        travelMode: google.maps.TravelMode.WALKING,
+      }, (result, status) => {
+        if (status === google.maps.DirectionsStatus.OK && result) setDirections(result);
+        else setDirections(null);
+      });
+    } catch (err) {
+      console.warn('[TourSession] DirectionsService not available:', err);
+      setDirections(null);
+    }
   }, [routeOrigin?.lat, routeOrigin?.lng, routeDestination?.lat, routeDestination?.lng]);
 
-  useEffect(() => {
-    fitMapToPoints();
-  }, [points.map((point) => `${point.lat.toFixed(5)}:${point.lng.toFixed(5)}`).join('|')]);
+  if (points.length === 0) return null;
+
+  const center = points[0];
+
+  const handleMapLoad = (map: google.maps.Map) => {
+    mapRef.current = map;
+    if (points.length === 1) {
+      map.setCenter(points[0]);
+      map.setZoom(14);
+    }
+  };
 
   return (
     <div className="tsm-map-wrap" style={{ height }}>
-      {mapsLoaded && (
+      <LoadScript googleMapsApiKey={import.meta.env.VITE_GOOGLE_MAPS_API_KEY}>
         <GoogleMap
           key={points.map((point) => `${point.lat.toFixed(5)}:${point.lng.toFixed(5)}`).join('|')}
           mapContainerStyle={{ height: '100%', width: '100%' }}
@@ -165,7 +148,7 @@ const TourStopsMap: React.FC<{
             />
           )}
         </GoogleMap>
-      )}
+      </LoadScript>
     </div>
   );
 };
@@ -380,6 +363,8 @@ const TourSession: React.FC = () => {
         </IonToolbar>
       </IonHeader>
 
+      <OfflineBanner />
+
       <IonContent className="ts-content">
         {/* Session info */}
         <div className="ts-hero">
@@ -464,6 +449,30 @@ const TourSession: React.FC = () => {
             </p>
           )}
         </div>
+
+        {/* Leave Session button - only show for pending sessions where user is joined */}
+        {joined && session.status === 'pending' && currentUser && (
+          <div style={{ padding: '16px' }}>
+            <IonButton
+              expand="block"
+              fill="outline"
+              color="danger"
+              onClick={async () => {
+                if (!currentUser || !sessionId) return;
+                const reason = prompt('Please provide a reason for leaving this tour:');
+                if (!reason?.trim()) return;
+                try {
+                  await cancelJoinedSession(sessionId, currentUser.uid, reason.trim());
+                  history.replace('/home');
+                } catch (err: any) {
+                  alert(err.message || 'Could not leave this tour.');
+                }
+              }}
+            >
+              Leave Session
+            </IonButton>
+          </div>
+        )}
 
       </IonContent>
     </IonPage>

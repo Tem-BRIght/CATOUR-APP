@@ -46,7 +46,7 @@ const Favorites: React.FC = () => {
       <IonHeader>
         <IonToolbar>
           <IonButtons slot="start">
-            <IonBackButton defaultHref="/profile" />
+            <IonBackButton defaultHref="/settings" />
           </IonButtons>
           <IonTitle>My Favorites</IonTitle>
         </IonToolbar>

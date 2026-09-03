@@ -200,6 +200,7 @@
   --handle-background: #ffffff;
   --handle-background-checked: #ffffff;
   flex-shrink: 0;
+  touch-action: none;
 }
 
 /* ── Logout Button ── */

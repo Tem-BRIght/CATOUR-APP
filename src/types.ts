@@ -80,5 +80,4 @@ export interface Destination {
   reviewsSummary?: string;
   ecoFeatures?: string;
   infoBlocks?: InfoBlock[];
-  recommended?: boolean;
 }

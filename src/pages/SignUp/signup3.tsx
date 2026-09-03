@@ -1,5 +1,4 @@
 import React, { useEffect, useState } from 'react';
-import { useHistory } from 'react-router-dom';
 import {
   IonContent, IonPage, IonToolbar,
   IonButtons, IonBackButton, IonButton, IonInput,
@@ -27,8 +26,7 @@ const NATIONALITIES = [
 ];
 
 const SignUP3: React.FC = () => {
-  const history   = useHistory();
-  const ionRouter = useIonRouter();
+  const history   = useIonRouter();
   const { signupData, updateSignupData, resetSignupData } = useSignup();
 
   const [username,      setUsername]      = useState(signupData.username    ?? '');
@@ -150,6 +148,14 @@ const SignUP3: React.FC = () => {
       return;
     }
 
+    if (!signupData.email || !signupData.password) {
+      setAlertHeader('Missing Credentials');
+      setAlertMessage('Your signup session expired. Please start over.');
+      setShowAlert(true);
+      setTimeout(() => history.push('/signUp1', 'root', 'replace'), 1500);
+      return;
+    }
+
     setLoading(true);
     try {
       const userCredential = await createUserWithEmailAndPassword(
@@ -179,7 +185,7 @@ const SignUP3: React.FC = () => {
       });
 
       resetSignupData();
-      history.push('/home');
+      history.push('/home', 'root', 'replace');
     } catch (error: any) {
       setLoading(false);
       setAlertHeader('Sign Up Failed');
@@ -207,166 +213,112 @@ const SignUP3: React.FC = () => {
         </IonToolbar>
 
         {/* Branding */}
-        <div className="logo-wrap">
-          <img src="/assets/images/Pasig Logo.png" alt="Pasig Logo" className="logo" />
-        </div>
-        <h2 className="title">Catour</h2>
-        <p className="subtitle">DISCOVER THE PASIG WITH AI GUIDANCE!</p>
 
-        {/* Progress indicator */}
-        <div className="signup-progress">
-          <div className="progress-step completed">
-            <span className="step-number">1</span>
-            <span className="step-label">Personal Info</span>
+        <div className="login-wrapper">
+          <div className="logo-wrap">
+            <img src="/assets/images/Pasig Logo.png" alt="Pasig Logo" className="logo" />
           </div>
-          <div className="progress-line completed"></div>
-          <div className="progress-step completed">
-            <span className="step-number">2</span>
-            <span className="step-label">Account</span>
-          </div>
-          <div className="progress-line active"></div>
-          <div className="progress-step active">
-            <span className="step-number">3</span>
-            <span className="step-label">Profile</span>
-          </div>
-        </div>
+          <h2 className="title">Catour</h2>
+          <p className="subtitle">DISCOVER THE PASIG WITH AI GUIDANCE!</p>
 
-        {/* ── Card ─────────────────────────────────────────────────────────── */}
-        <div className="login-card">
-          <div className="form">
-            <p className="formSubtitle">Create Profile</p>
+          <div className="login-card">
+            <div className="form">
+              <p className="formSubtitle">Create your profile</p>
 
-            {/* ── Photo upload ─────────────────────────────────────────────── */}
-            <div className="photo-upload">
-              <div
-                className="photo-container"
-                onClick={() => fileInputRef.current?.click()}
-                style={{ cursor: 'pointer' }}
-              >
-                <IonAvatar
-                  className={`userprofile-avatar  ${profilePic ? 'has-photo' : 'no-photo'}`}
-                  style={{
-                    width: 90, height: 90,
-                    border: profilePic ? '3px solid #0d2f6e' : '3px dashed #ccc',
-                    margin: '0 auto',
-                  }}
-                >
-                  {profilePic ? (
-                    <img src={profilePic} alt="Profile" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
-                  ) : (
-                    <div className="placeholder">
-                      <IonIcon icon={cameraOutline} className="placeholder-icon" />
-                      <span style={{ fontSize: 10 }}>Add Photo</span>
-                    </div>
-                  )}
-                </IonAvatar>
-
-                {/* Camera / check overlay badge */}
-                <div
-                  style={{
-                    position: 'absolute', bottom: 2, right: 2,
-                    background: profilePic ? '#28a745' : '#0d2f6e',
-                    borderRadius: '50%', width: 28, height: 28,
-                    display: 'flex', alignItems: 'center', justifyContent: 'center',
-                    border: '2px solid #fff', boxShadow: '0 2px 6px rgba(0,0,0,0.2)',
-                    color: '#fff', fontSize: 15,
-                  }}
-                >
-                  <IonIcon icon={profilePic ? checkmarkCircleOutline : cameraOutline} />
+              {/* Photo Upload */}
+              <div className="photo-upload">
+                <div className="photo-container">
+                  <IonAvatar className={`profile-avatar ${profilePic ? 'has-photo' : 'no-photo'}`}>
+                    {profilePic ? (
+                      <img src={profilePic} alt="Profile" />
+                    ) : (
+                      <div className="placeholder">
+                        <IonIcon icon={cameraOutline} className="placeholder-icon" />
+                        <span>Add Photo</span>
+                      </div>
+                    )}
+                  </IonAvatar>
+                  <input type="file" ref={fileInputRef} accept="image/*" onChange={handleFileSelect} style={{ display: 'none' }} />
+                  <IonButton fill="clear" className="camera-button" onClick={() => fileInputRef.current?.click()}>
+                    <IonIcon icon={profilePic ? checkmarkCircleOutline : cameraOutline} />
+                  </IonButton>
                 </div>
+                <p className="photo-hint">{profilePic ? 'Tap to change photo' : 'Tap the camera icon to upload a profile picture'}</p>
               </div>
 
-              <input
-                name="signup-photo"
-                type="file"
-                ref={fileInputRef}
-                accept="image/*"
-                onChange={handleFileSelect}
-                style={{ display: 'none' }}
+              {/* Name fields */}
+              <IonLabel position="stacked" className="signup-3-label">First Name *</IonLabel>
+              <IonItem className="input-item">
+                <IonInput placeholder="Enter your first name" value={signupData.firstName} readonly className="text-input" />
+              </IonItem>
+
+              <IonLabel position="stacked" className="signup-3-label">Surname *</IonLabel>
+              <IonItem className="input-item">
+                <IonInput placeholder="Enter your surname" value={signupData.surname} readonly className="text-input" />
+              </IonItem>
+
+              {/* Date of Birth */}
+              <IonLabel position="stacked" className="signup-3-label">Date of Birth *</IonLabel>
+              <IonItem className="input-item">
+                <IonInput placeholder="YYYY-MM-DD" type="date" value={dateOfBirth} onIonChange={(e) => handleDobChange(e.detail.value!)} className="text-input" />
+              </IonItem>
+
+              {/* Age */}
+              <IonLabel position="stacked" className="signup-3-label">Age</IonLabel>
+              <IonItem className="input-item">
+                <IonInput placeholder="Auto-filled from date of birth" type="number" value={age} onIonChange={(e) => setAge(e.detail.value!)} className="text-input" />
+              </IonItem>
+              <IonLabel className={`age-validation-label${ageValidationError ? ' age-validation-label--error' : ''}`}>
+                {ageValidationLabel}
+              </IonLabel>
+
+              {/* Username */}
+              <IonLabel position="stacked" className="signup-3-label">Username</IonLabel>
+              <IonItem className="input-item">
+                <IonInput placeholder="Enter your username" value={username} onIonChange={(e) => setUsername(e.detail.value!)} className="text-input" />
+              </IonItem>
+
+              {/* Gender */}
+              <IonLabel position="stacked" className="signup-3-label">Gender *</IonLabel>
+              <IonItem className="input-item">
+                <IonSelect placeholder="Select your gender" value={gender} onIonChange={e => setGender(e.detail.value ?? '')}>
+                  <IonSelectOption value="male">Male</IonSelectOption>
+                  <IonSelectOption value="female">Female</IonSelectOption>
+                  <IonSelectOption value="other">Other</IonSelectOption>
+                  <IonSelectOption value="prefer-not-to-say">Prefer not to say</IonSelectOption>
+                </IonSelect>
+              </IonItem>
+
+              {/* Nationality */}
+              <IonLabel position="stacked" className="signup-3-label">Nationality *</IonLabel>
+              <OtherSelect
+                label="Nationality"
+                options={NATIONALITIES}
+                value={nationality}
+                onChange={(val) => {
+                  setNationality(val);
+                  if (val !== 'other') setOtherNationality('');
+                }}
+                otherValue={otherNationality}
+                onOtherChange={setOtherNationality}
+                placeholder="Select your nationality"
               />
-              <p className="photo-hint" style={{ marginTop: 10, fontSize: 12, color: '#6b7280' }}>
-                {profilePic ? 'Tap to change photo' : 'Tap to upload a profile picture'}
-              </p>
-            </div>
 
-            {/* ── Username ─────────────────────────────────────────────────── */}
-            <IonLabel position="stacked" className="signup-3-label">Username *</IonLabel>
-            <IonItem className="input-item">
-              <IonInput
-                placeholder="Enter your username"
-                value={username}
-                onIonChange={(e) => setUsername(e.detail.value!)}
-                className="text-input"
+              {/* Religion */}
+              <IonLabel position="stacked" className="signup-3-label">Religion *</IonLabel>
+              <OtherSelect
+                label="Religion"
+                options={RELIGIONS}
+                value={religion}
+                onChange={(val) => {
+                  setReligion(val);
+                  if (val !== 'Other') setOtherReligion('');
+                }}
+                otherValue={otherReligion}
+                onOtherChange={setOtherReligion}
+                placeholder="Select your religion"
               />
-                <IonLabel className={`age-validation-label${ageValidationError ? ' age-validation-label--error' : ''}`}>
-                  {ageValidationLabel}
-                </IonLabel>
-            </IonItem>
 
-            {/* ── Date of Birth + Age (side-by-side) ───────────────────────── */}
-            <div style={{ display: 'flex', gap: 10 }}>
-              <div style={{ flex: 2 }}>
-                <IonLabel position="stacked" className="signup-3-label">Date of Birth *</IonLabel>
-                <IonItem className="input-item">
-                  <IonInput
-                    type="date"
-                    value={dateOfBirth}
-                    onIonChange={(e) => handleDobChange(e.detail.value!)}
-                    className="text-input"
-                  />
-                </IonItem>
-              </div>
-              <div style={{ flex: 1 }}>
-                <IonLabel position="stacked" className="signup-3-label">Age</IonLabel>
-                <IonItem className="input-item">
-                  <IonInput
-                    type="number"
-                    placeholder="—"
-                    value={age}
-                    onIonChange={(e) => setAge(e.detail.value!)}
-                    className="text-input"
-                  />
-                </IonItem>
-              </div>
-            </div>
-
-            {/* ── Gender (full width) ──────────────────────────────────────── */}
-            <IonLabel position="stacked" className="signup-3-label">Gender *</IonLabel>
-            <IonItem className="input-item">
-              <IonSelect
-                placeholder="Select gender"
-                value={gender}
-                onIonChange={(e) => setGender(e.detail.value ?? '')}
-                className="text-input"
-              >
-                {['Male', 'Female', 'Non-binary', 'Prefer not to say'].map(g => (
-                  <IonSelectOption key={g} value={g}>{g}</IonSelectOption>
-                ))}
-              </IonSelect>
-            </IonItem>
-
-            {/* ── Nationality + Religion (side-by-side) ────────────────────── */}
-            <div style={{ display: 'flex', gap: 10 }}>
-              <div style={{ flex: 1 }}>
-                <OtherSelect
-                  label="Nationality"
-                  options={NATIONALITIES.map(n => n.toLowerCase() === 'other' ? 'Other' : n)}
-                  value={nationality}
-                  otherValue={otherNationality}
-                  onChange={setNationality}
-                  onOtherChange={setOtherNationality}
-                />
-              </div>
-              <div style={{ flex: 1 }}>
-                <OtherSelect
-                  label="Religion"
-                  options={RELIGIONS}
-                  value={religion}
-                  otherValue={otherReligion}
-                  onChange={setReligion}
-                  onOtherChange={setOtherReligion}
-                />
-              </div>
             </div>
 
             {/* ── Address ──────────────────────────────────────────────────── */}
@@ -385,21 +337,21 @@ const SignUP3: React.FC = () => {
               <div className="checkbox-wrapper">
                 <input
                   type="checkbox"
-                  id="terms"
+                  id="signup3-terms"
                   checked={acceptedTerms}
                   onChange={(e) => {
                     handleAcceptedTermsChange(e.target.checked);
                   }}
                   className="terms-checkbox"
                 />
-                <label htmlFor="terms" className="terms-label">
+                <label htmlFor="signup3-terms" className="terms-label">
                   I agree to the{' '}
                   <a
                     href="#"
                     className="terms-link"
                     onClick={(e) => {
                       e.preventDefault();
-                      ionRouter.push('/terms-signup?tab=terms&returnTo=%2Fsignup3', 'forward');
+                      history.push('/terms-signup?tab=terms&returnTo=%2Fsignup3', 'forward');
                     }}
                   >Terms and Conditions</a>
                   {' '}and{' '}
@@ -408,7 +360,7 @@ const SignUP3: React.FC = () => {
                     className="terms-link"
                     onClick={(e) => {
                       e.preventDefault();
-                      ionRouter.push('/terms-signup?tab=privacy&returnTo=%2Fsignup3', 'forward');
+                      history.push('/terms-signup?tab=privacy&returnTo=%2Fsignup3', 'forward');
                     }}
                   >Privacy Policy</a>
                 </label>

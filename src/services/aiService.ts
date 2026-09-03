@@ -11,12 +11,13 @@ import {
   doc, getDoc, setDoc, collection, query, where, orderBy, limit, getDocs,
 } from 'firebase/firestore';
 import { httpsCallable } from 'firebase/functions';
-import { firestore, functions } from '../firebase';
+import { firestore } from '../firebase';
 import { Destination } from '../types';
 import { haversineKm } from './distance';
 import { getWalkingRoute, describeRouteForPrompt } from './routingService';
 import { getCurrentWeather, describeWeatherForPrompt } from './weatherService';
 import { CATOUR_APP_GUIDE } from './catourAppGuide';
+import { callGroqChat } from './groqClient';
 
 // ── Config ────────────────────────────────────────────────────────────────────
 
@@ -26,23 +27,6 @@ const MAX_CATALOG_ITEMS = 25;
 const MAX_HISTORY_ITEMS = 10;
 /** Cap on how many destinations the AI is allowed to recommend at once. */
 const MAX_RECOMMENDATIONS = 5;
-
-// NEW — callable client for the groqChat Cloud Function.
-interface GroqChatMessage {
-  role: 'system' | 'user' | 'assistant';
-  content: string;
-}
-interface GroqChatRequest {
-  messages: GroqChatMessage[];
-  model?: string;
-  temperature?: number;
-  max_tokens?: number;
-  top_p?: number;
-}
-interface GroqChatResponse {
-  reply: string;
-}
-const callGroqChat = httpsCallable<GroqChatRequest, GroqChatResponse>(functions, 'groqChat');
 
 // Lightweight intent detection so we can hand ALI real numbers and verified details
 // instead of letting the model guess or hallucinate them.
@@ -81,6 +65,15 @@ const BIKING_INTENT =
 
 const RESTING_PARK_INTENT =
   /\b(rest|resting|bench|sit|chill|relax|park|parks|plaza|plazas|picnic|tambay|pahinga|upuan)\b/i;
+
+const HERITAGE_INTENT =
+  /\b(historical|historic|heritage|landmark|landmarks|church|churches|cathedral|simbahan|religious|museum)\b/i;
+
+const APP_HELP_INTENT =
+  /\b(tell me about the app|what is (the )?(catour|app)|what can (the )?(catour|app) do|how (does|do) (the )?(catour|app) work|how to use (the )?(catour|app)|app features?|about (the )?(catour|app)|catour help|help with (the )?(catour|app))\b/i;
+
+const DESTINATION_DETAIL_INTENT =
+  /\b(ano meron|ano ang meron|what('?s| is) there|what can i see|what to see|tell me more|more about|describe|what is it like)\b/i;
 
 // ── Public types ──────────────────────────────────────────────────────────────
 
@@ -709,10 +702,46 @@ Respond ONLY with a valid JSON array, no markdown, no code fences.`;
 function generateSmartLocalFallback(
   message: string,
   ranked: RankedDestination[],
+  history: ChatTurn[] = [],
   showRouteToId?: string
 ): AIGuideResponse {
   const topSpots = ranked.slice(0, 3);
   const topIds = topSpots.map(r => r.dest.id);
+
+  // App questions must not fall through to destination recommendations.
+  if (APP_HELP_INTENT.test(message)) {
+    return {
+      reply: `CATOUR is a Pasig City tourism app that helps you discover destinations and plan your visit.
+
+1. Browse destinations from Home, Popular, or Recommended, then open a place to see its photos, address, hours, fees, ratings, reviews, and visitor information.
+2. Use Maps and directions to find a destination, save places with Favorites, or ask ALI for recommendations, routes, weather, safety tips, and itineraries.
+3. You can also join tour sessions by scanning a guide's CATOUR QR code, and manage your profile, permissions, help, and support from Settings.`,
+      recommendedDestinationIds: [],
+      showRouteToId,
+    };
+  }
+
+  // Follow-up questions should stay focused on the destination mentioned in
+  // the previous turns instead of falling back to generic recommendations.
+  if (DESTINATION_DETAIL_INTENT.test(message)) {
+    const destination = findDestinationForQuestion(message, ranked, history);
+    if (destination) {
+      const value = destination as any;
+      const title = value.title || value.name || 'This destination';
+      const description = String(value.description || value.desc || value.shortDescription || 'This is a visitor destination in Pasig City.')
+        .trim()
+        .replace(/[.!?]+$/, '');
+      const details = [`${title} offers ${description}.`];
+      if (value.address) details.push(`It is located at ${value.address}.`);
+      if (value.hours) details.push(`Visiting hours: ${value.hours}.`);
+      if (value.admission) details.push(`Admission: ${value.admission}.`);
+      return {
+        reply: details.join(' '),
+        recommendedDestinationIds: [destination.id],
+        showRouteToId,
+      };
+    }
+  }
 
   // 1. Food intent
   if (FOOD_INTENT.test(message)) {
@@ -720,7 +749,7 @@ function generateSmartLocalFallback(
       reply: `Here are great food hubs to explore in Pasig City:
 
 1. **Kapitolyo Dining Strip** – Renowned foodie hub with cozy artisan cafés, local grill houses, and craft eateries.
-2. **Pasig Mega Market** – Famous for traditional Filipino street snacks, local kakanin, and fresh fruit stalls.
+2. **Mutya ng Pasig** – Famous for traditional Filipino street snacks, local kakanin, and fresh fruit stalls.
 3. **Caruncho Avenue Food Stalls** – Great for quick evening bites, refreshing drinks, and budget-friendly merienda.`,
       recommendedDestinationIds: topIds.slice(0, 2),
       showRouteToId,
@@ -749,6 +778,35 @@ function generateSmartLocalFallback(
 2. **Rainforest Adventure Park** – Sprawling public park with shaded picnic groves, a lagoon, and mini zoo.
 3. **Capitol Commons Park** – Modern open lawn with shaded benches and breezy walking paths near cafés.`,
       recommendedDestinationIds: topIds.slice(0, 2),
+      showRouteToId,
+    };
+  }
+
+  // 4. Historical / heritage intent: recommend matching catalog records,
+  // rather than falling through to the generic highest-ranked destinations.
+  if (HERITAGE_INTENT.test(message)) {
+    const heritageSpots = ranked.filter(({ dest }) => {
+      const value = dest as any;
+      const searchable = [value.title, value.name, value.category, value.tags]
+        .flat()
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      return /histor|heritage|church|cathedral|religious|museum|landmark/.test(searchable);
+    }).slice(0, 3);
+    const selectedSpots = heritageSpots.length > 0 ? heritageSpots : topSpots;
+    const listLines = selectedSpots.map((r, i) => {
+      const value = r.dest as any;
+      const name = value.title || value.name || `Heritage spot ${i + 1}`;
+      const description = String(value.shortDescription || value.desc || value.description || value.category || 'Verified heritage destination in Pasig City.')
+        .trim()
+        .replace(/[.!?]+$/, '');
+      return `${i + 1}. **${name}** – ${description}.`;
+    });
+
+    return {
+      reply: `Here are historical landmarks, museums, and churches to visit in Pasig City:\n\n${listLines.join('\n')}`,
+      recommendedDestinationIds: selectedSpots.map(({ dest }) => dest.id),
       showRouteToId,
     };
   }
@@ -784,7 +842,8 @@ function generateSmartLocalFallback(
       const dd = r.dest as any;
       const name = dd.title || dd.name || `Spot ${i + 1}`;
       const desc = dd.shortDescription || dd.desc || dd.category || 'Historical landmark and visitor favorite in Pasig.';
-      return `${i + 1}. **${name}** – ${desc.slice(0, 80).trim()}.`;
+      const cleanDescription = String(desc).trim().replace(/[.!?]+$/, '');
+      return `${i + 1}. **${name}** – ${cleanDescription}.`;
     });
 
     return {
@@ -805,6 +864,16 @@ export async function askAIGuide(params: AskAIGuideParams): Promise<AIGuideRespo
   const { uid, message, history = [], destinations, coords } = params;
 
   const ranked = rankDestinations(destinations, coords);
+  const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
+
+  // Cached destinations are enough for useful recommendations and place
+  // guidance when Firestore, routing, and groqChat are unavailable.
+  if (offline) {
+    const routeIntent = DIRECTIONS_INTENT.test(message) || FOLLOWUP_ROUTE_INTENT.test(message) || MAP_INTENT.test(message);
+    const candidate = routeIntent ? findDestinationForQuestion(message, ranked, history) : null;
+    return generateSmartLocalFallback(message, ranked, history, candidate?.id);
+  }
+
   const catalogText = buildCatalogText(ranked);
 
   const [guideHistory, confirmedVisits] = await Promise.all([
@@ -813,6 +882,24 @@ export async function askAIGuide(params: AskAIGuideParams): Promise<AIGuideRespo
   ]);
 
   const contextLines: string[] = [];
+  if (APP_HELP_INTENT.test(message)) {
+    contextLines.push('The tourist is asking about the CATOUR app itself, not for destination recommendations. Explain CATOUR capabilities and where to find its tourist features using the CATOUR APP CAPABILITIES section. Do not recommend destinations unless explicitly requested.');
+  }
+  if (DESTINATION_DETAIL_INTENT.test(message)) {
+    const followUpDestination = findDestinationForQuestion(message, ranked, history);
+    if (followUpDestination) {
+      const value = followUpDestination as any;
+      const title = value.title || value.name || 'the previously mentioned destination';
+      const facts = [
+        `The tourist is asking a follow-up about ${title}; answer about this destination, not a general list.`,
+        value.description || value.desc || value.shortDescription ? `Description: ${value.description || value.desc || value.shortDescription}` : '',
+        value.address ? `Address: ${value.address}` : '',
+        value.hours ? `Hours: ${value.hours}` : '',
+        value.admission ? `Admission: ${value.admission}` : '',
+      ].filter(Boolean);
+      contextLines.push(facts.join('\n'));
+    }
+  }
   if (guideHistory.recentSearches.length) {
     contextLines.push(`Tourist's recent searches: ${guideHistory.recentSearches.join(', ')}`);
   }
@@ -907,7 +994,7 @@ export async function askAIGuide(params: AskAIGuideParams): Promise<AIGuideRespo
     });
 
     const text = result.data.reply;
-    if (!text) return generateSmartLocalFallback(message, ranked, showRouteToId);
+    if (!text) return generateSmartLocalFallback(message, ranked, history, showRouteToId);
 
     const parsed = safeParseAIGuideJSON(text, ranked);
     const requestedIds = getRequestedRecommendationIds(message, ranked);
@@ -915,6 +1002,6 @@ export async function askAIGuide(params: AskAIGuideParams): Promise<AIGuideRespo
     return showRouteToId ? { ...response, showRouteToId } : response;
   } catch (err) {
     console.warn('[aiGuideService] askAIGuide fell back to local intelligence:', err);
-    return generateSmartLocalFallback(message, ranked, showRouteToId);
+    return generateSmartLocalFallback(message, ranked, history, showRouteToId);
   }
 }

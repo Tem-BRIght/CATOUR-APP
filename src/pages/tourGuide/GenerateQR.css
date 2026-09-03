@@ -183,6 +183,42 @@
   font-size: 1rem;
 }
 
+/* ── Slot Selector ── */
+.slot-selector {
+  margin: 12px 0 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  max-width: 320px;
+}
+
+.slot-btn {
+  border: 1px solid #d2d9e5;
+  border-radius: 12px;
+  background: #fff;
+  padding: 12px 14px;
+  text-align: left;
+  font-size: 14px;
+  color: #133a61;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.slot-btn:hover {
+  border-color: #0d2f6e;
+}
+
+.slot-btn--selected {
+  border: 2px solid #0d2f6e;
+  background: #eaf1ff;
+}
+
+.refresh-btn {
+  margin-top: 8px;
+}
+
 /* ── Buttons ── */
 .view-list-btn {
   width: 100%;

@@ -19,6 +19,56 @@ import {
 import { firestore } from '../firebase';
 import { Destination } from '../types';
 
+// ── Offline cache (localStorage) ─────────────────────────────────────────────
+// Stores favorites per user so the Favorites page and heart icons work offline.
+const CACHE_KEY_IDS_PREFIX    = 'catour:cache:favorites:ids:';
+const CACHE_KEY_ENTRIES_PREFIX = 'catour:cache:favorites:entries:';
+const CACHE_MAX_AGE_MS        = 7 * 24 * 60 * 60 * 1000; // 7 days
+
+interface CacheEnvelope<T> {
+  data: T;
+  cachedAt: number;
+}
+
+function writeCache<T>(key: string, data: T): void {
+  try {
+    const envelope: CacheEnvelope<T> = { data, cachedAt: Date.now() };
+    localStorage.setItem(key, JSON.stringify(envelope));
+  } catch {
+    // localStorage full or unavailable — degrade silently
+  }
+}
+
+function readCache<T>(key: string): CacheEnvelope<T> | null {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return null;
+    const envelope = JSON.parse(raw) as CacheEnvelope<T>;
+    if (Date.now() - envelope.cachedAt > CACHE_MAX_AGE_MS) return null;
+    return envelope;
+  } catch {
+    return null;
+  }
+}
+
+function cacheFavoriteIds(uid: string, ids: Set<string>): void {
+  writeCache(`${CACHE_KEY_IDS_PREFIX}${uid}`, Array.from(ids));
+}
+
+function getCachedFavoriteIds(uid: string): Set<string> | null {
+  const envelope = readCache<string[]>(`${CACHE_KEY_IDS_PREFIX}${uid}`);
+  return envelope ? new Set(envelope.data) : null;
+}
+
+function cacheFavoriteEntries(uid: string, entries: FavoriteEntry[]): void {
+  writeCache(`${CACHE_KEY_ENTRIES_PREFIX}${uid}`, entries);
+}
+
+function getCachedFavoriteEntries(uid: string): FavoriteEntry[] | null {
+  const envelope = readCache<FavoriteEntry[]>(`${CACHE_KEY_ENTRIES_PREFIX}${uid}`);
+  return envelope?.data ?? null;
+}
+
 // ── FavoriteEntry — what we store per item ────────────────────────────────────
 
 export interface FavoriteEntry {
@@ -84,10 +134,13 @@ export async function toggleFavorite(
 export async function getFavoriteIds(uid: string): Promise<Set<string>> {
   try {
     const snap = await getDocs(itemsCol(uid));
-    return new Set(snap.docs.map(d => d.id));
+    const ids = new Set(snap.docs.map(d => d.id));
+    cacheFavoriteIds(uid, ids);
+    return ids;
   } catch (err) {
     console.error('[favoritesService] getFavoriteIds failed:', err);
-    return new Set();
+    const cached = getCachedFavoriteIds(uid);
+    return cached || new Set();
   }
 }
 
@@ -98,10 +151,13 @@ export async function getFavoriteIds(uid: string): Promise<Set<string>> {
 export async function getFavorites(uid: string): Promise<FavoriteEntry[]> {
   try {
     const snap = await getDocs(query(itemsCol(uid), orderBy('addedAt', 'desc')));
-    return snap.docs.map(d => d.data() as FavoriteEntry);
+    const entries = snap.docs.map(d => d.data() as FavoriteEntry);
+    cacheFavoriteEntries(uid, entries);
+    return entries;
   } catch (err) {
     console.error('[favoritesService] getFavorites failed:', err);
-    return [];
+    const cached = getCachedFavoriteEntries(uid);
+    return cached || [];
   }
 }
 
@@ -118,8 +174,17 @@ export function subscribeFavoriteIds(
 ): Unsubscribe {
   return onSnapshot(
     query(itemsCol(uid)),
-    (snap) => onChange(new Set(snap.docs.map(d => d.id))),
-    (err)  => console.error('[favoritesService] subscribeFavoriteIds error:', err),
+    (snap) => {
+      const ids = new Set(snap.docs.map(d => d.id));
+      cacheFavoriteIds(uid, ids);
+      onChange(ids);
+    },
+    (err) => {
+      console.error('[favoritesService] subscribeFavoriteIds error:', err);
+      // Offline — serve cached data
+      const cached = getCachedFavoriteIds(uid);
+      if (cached) onChange(cached);
+    },
   );
 }
 
@@ -134,7 +199,16 @@ export function subscribeFavorites(
 ): Unsubscribe {
   return onSnapshot(
     query(itemsCol(uid), orderBy('addedAt', 'desc')),
-    (snap) => onChange(snap.docs.map(d => d.data() as FavoriteEntry)),
-    (err)  => console.error('[favoritesService] subscribeFavorites error:', err),
+    (snap) => {
+      const entries = snap.docs.map(d => d.data() as FavoriteEntry);
+      cacheFavoriteEntries(uid, entries);
+      onChange(entries);
+    },
+    (err) => {
+      console.error('[favoritesService] subscribeFavorites error:', err);
+      // Offline — serve cached data
+      const cached = getCachedFavoriteEntries(uid);
+      if (cached) onChange(cached);
+    },
   );
 }

@@ -11,13 +11,11 @@ import {
 import { collection, doc, documentId, getDoc, getDocs, query, where } from 'firebase/firestore';
 import { firestore } from '../../firebase';
 import { useAuth } from '../../context/AuthContext';
-import { getOrCreateSessionForSlot, updateSlotWithSessionId } from '../../services/sessionService';
-import { resolveGuideTourTypeIds } from '../../services/tourScheduleService';
-import { shouldShowTouristList } from './touristListAccess';
+import { getOrCreateSessionForSessionSetSlot } from '../../services/sessionService';
 import './GenerateQR.css';
 
 type TourType = { id: string; name: string };
-type Slot = { date: string; startTime: string; endTime: string; maxSpots?: number; sessionCount?: number; bookedCount?: number };
+type Slot = { setId: string; slotId: string; tourTypeId: string; date: string; startTime: string; endTime: string; maxSpots?: number; sessionCount?: number; bookedCount?: number };
 
 const normalizeDateValue = (value: any): string => {
   if (!value) return '';
@@ -76,7 +74,6 @@ const GenerateQR: React.FC = () => {
   const [sessionId, setSessionId] = useState('');
   const [expiresIn, setExpiresIn] = useState(0);
   const [isLoading, setIsLoading] = useState(true);
-  const [hasCheckedInTourist, setHasCheckedInTourist] = useState(false);
   const [toastMsg, setToastMsg] = useState('');
 
   useEffect(() => {
@@ -92,17 +89,13 @@ const GenerateQR: React.FC = () => {
         setDestinationId(data.assignedDestId || '');
         setDestinationName(data.assignedDestName || '');
 
-        const tourTypeMap = new Map<string, { destinationIds: string[] }>();
+        const setsSnap = await getDocs(query(
+          collection(firestore, 'tourSessionSets'),
+          where('guideId', '==', currentUser.uid),
+          where('status', '==', 'published'),
+        ));
+        const resolvedTypeIds = setsSnap.docs.map((item) => String(item.data().tourTypeId || '')).filter(Boolean);
         const typeSnap = await getDocs(collection(firestore, 'tourTypes'));
-        typeSnap.docs.forEach((item) => {
-          const itemData = item.data();
-          tourTypeMap.set(item.id, {
-            destinationIds: Array.isArray(itemData.destinations) ? itemData.destinations : [],
-          });
-        });
-
-        const typeIds = resolveGuideTourTypeIds(data, tourTypeMap);
-        const resolvedTypeIds = typeIds.length > 0 ? typeIds : (data.tourTypeIds || []);
 
         if (resolvedTypeIds.length) {
           const typeSnapFiltered = await getDocs(query(collection(firestore, 'tourTypes'), where(documentId(), 'in', resolvedTypeIds.slice(0, 30))));
@@ -115,7 +108,16 @@ const GenerateQR: React.FC = () => {
           setSelectedTourTypeId(allTypes[0]?.id || '');
         }
 
-        const normalizedSlots: Slot[] = (data.availabilitySlots || [])
+        const setSlots = (await Promise.all(setsSnap.docs.map(async (setDoc) => {
+          const slotsSnap = await getDocs(collection(firestore, 'tourSessionSets', setDoc.id, 'slots'));
+          return slotsSnap.docs.map((slotDoc) => ({
+            setId: setDoc.id,
+            slotId: slotDoc.id,
+            tourTypeId: String(setDoc.data().tourTypeId || ''),
+            ...slotDoc.data(),
+          }));
+        }))).flat();
+        const normalizedSlots: Slot[] = setSlots
           .map((slot: any) => {
             const { maxSpots, sessionCount } = getSlotCapacity(slot);
             const date = normalizeDateValue(slot?.date ?? slot?.tourDate);
@@ -152,12 +154,14 @@ const GenerateQR: React.FC = () => {
 
         if (activeSlots.length > 0) {
           const firstActive = {
+            ...activeSlots[0],
             date: activeSlots[0].date,
             startTime: activeSlots[0].startTime || '00:00',
             endTime: activeSlots[0].endTime || '23:59',
           };
           setNextSlot(firstActive);
           setSelectedSlot(firstActive);
+          if (firstActive.tourTypeId) setSelectedTourTypeId(firstActive.tourTypeId);
           setSlotsToday(activeSlots);
           setHasSlotToday(true);
           setAllSlotsExpiredToday(false);
@@ -181,21 +185,15 @@ const GenerateQR: React.FC = () => {
   const generateQR = async () => {
     const activeSlot = selectedSlot || nextSlot;
     if (!currentUser || !activeSlot || !selectedTourTypeId || !destinationId) return;
-    const selectedType = tourTypes.find((type) => type.id === selectedTourTypeId);
+    const selectedType = tourTypes.find((type) => type.id === activeSlot.tourTypeId);
     if (!selectedType) return;
     setIsLoading(true);
     try {
-      const guideSnap = await getDoc(doc(firestore, 'tourGuides', currentUser.uid));
-      const guide = guideSnap.data();
-      const guideName = `${guide?.firstName || ''} ${guide?.lastName || ''}`.trim() || 'Tour Guide';
-      const session = await getOrCreateSessionForSlot({
-        destinationId, destinationName, tourTypeId: selectedType.id, tourTypeName: selectedType.name,
-        guideId: currentUser.uid, guideName, date: activeSlot.date, startTime: activeSlot.startTime, endTime: activeSlot.endTime,
+      const session = await getOrCreateSessionForSessionSetSlot({
+        setId: activeSlot.setId,
+        slotId: activeSlot.slotId,
       });
-      // Link the session back to the slot so admin can find it in Tour Available Slots
-      await updateSlotWithSessionId(currentUser.uid, activeSlot.date, activeSlot.startTime, session.id);
       setSessionId(session.id);
-      setHasCheckedInTourist(shouldShowTouristList(session));
       setQrUrl(buildQRUrl(session.id));
       const endMs = new Date(session.endTime || `${activeSlot.date}T${activeSlot.endTime}:00`).getTime();
       setExpiresIn(Math.max(0, Math.floor((endMs - Date.now()) / 1000)));
@@ -207,9 +205,8 @@ const GenerateQR: React.FC = () => {
     }
   };
 
-  useEffect(() => {
-    if (selectedTourTypeId && destinationId && (selectedSlot || nextSlot)) generateQR();
-  }, [selectedTourTypeId, destinationId, selectedSlot, nextSlot]);
+  // REMOVED: Auto-generating QR on page load was creating unwanted sessions.
+  // QR is now only generated when user clicks 'Generate QR' or 'Refresh QR'.
 
   useEffect(() => {
     const interval = setInterval(() => setExpiresIn((prev) => (prev <= 1 ? 0 : prev - 1)), 1000);
@@ -234,7 +231,7 @@ const GenerateQR: React.FC = () => {
       {!hasSlotToday ? <div className="qr-card"><div className="qr-expired-overlay"><IonIcon icon={calendarClearOutline} />
         <p>{allSlotsExpiredToday ? 'No tours available today' : 'No active tour'}</p><span>{allSlotsExpiredToday ? 'This tour slot has already end.' : 'QR is available until the tour ends.'}</span>
       </div></div> : <>
-        <div style={{ margin: '12px 0 8px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+        <div className="slot-selector">
           {slotsToday.map((slot) => {
             const selected = selectedSlot?.date === slot.date && selectedSlot?.startTime === slot.startTime && selectedSlot?.endTime === slot.endTime;
             return (
@@ -242,17 +239,7 @@ const GenerateQR: React.FC = () => {
                 key={`${slot.date}-${slot.startTime}-${slot.endTime}`}
                 type="button"
                 onClick={() => setSelectedSlot(slot)}
-                style={{
-                  border: selected ? '2px solid #0d2f6e' : '1px solid #d2d9e5',
-                  borderRadius: '12px',
-                  background: selected ? '#eaf1ff' : '#fff',
-                  padding: '12px 14px',
-                  textAlign: 'left',
-                  fontSize: '14px',
-                  color: '#133a61',
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                }}
+                className={`slot-btn${selected ? ' slot-btn--selected' : ''}`}
               >
                 {slot.startTime} - {slot.endTime}
               </button>
@@ -260,7 +247,11 @@ const GenerateQR: React.FC = () => {
           })}
         </div>
 
-        <IonItem lines="none"><IonLabel>Tour Type</IonLabel><IonSelect value={selectedTourTypeId} onIonChange={(event) => setSelectedTourTypeId(event.detail.value)}>
+        <IonItem lines="none"><IonLabel>Session Set Tour Type</IonLabel><IonSelect value={selectedTourTypeId} onIonChange={(event) => {
+          const nextTypeId = event.detail.value;
+          setSelectedTourTypeId(nextTypeId);
+          setSelectedSlot(slotsToday.find((slot) => slot.tourTypeId === nextTypeId) || null);
+        }}>
           {tourTypes.map((type) => <IonSelectOption key={type.id} value={type.id}>{type.name}</IonSelectOption>)}
         </IonSelect></IonItem>
         <div className={`qr-card ${isExpired ? 'expired' : ''}`}><div className="qr-card-inner">
@@ -268,9 +259,15 @@ const GenerateQR: React.FC = () => {
             : isExpired ? <div className="qr-expired-overlay"><IonIcon icon={timeOutline} /><p>QR Expired</p><span>Tap refresh to generate a new one</span></div>
             : <img src={qrUrl} alt="Session QR Code" className="qr-image" />}
         </div>{!isLoading && <div className={`qr-timer ${expiresIn <= 300 ? 'warning' : ''} ${isExpired ? 'expired-timer' : ''}`}><IonIcon icon={timeOutline} /><span>{isExpired ? 'Tour ended' : `Ends in ${formatTime(expiresIn)}`}</span></div>}</div>
-        {!isLoading && <div className="session-badge"><IonIcon icon={checkmarkCircleOutline} /><span>Session ID: {sessionId}</span></div>}
-        <IonButton expand="block" className="view-list-btn" routerLink={`/tourguide/list/${sessionId}`} disabled={!sessionId || isLoading || isExpired || !hasCheckedInTourist}><IonIcon icon={listOutline} slot="start" />{isExpired ? 'Tour Ended' : !hasCheckedInTourist ? 'Waiting for check-in' : 'View List'}</IonButton>
-        <IonButton expand="block" fill="outline" className="view-list-btn" onClick={generateQR} style={{ marginTop: '8px' }}><IonIcon icon={refreshOutline} slot="start" />Refresh QR</IonButton>
+        {!isLoading && sessionId && <div className="session-badge"><IonIcon icon={checkmarkCircleOutline} /><span>Session ID: {sessionId}</span></div>}
+        {!sessionId && !isLoading ? (
+          <IonButton expand="block" className="view-list-btn" onClick={generateQR} disabled={!selectedSlot && !nextSlot}><IonIcon icon={refreshOutline} slot="start" />Generate QR Code</IonButton>
+        ) : (
+          <>
+            <IonButton expand="block" className="view-list-btn" routerLink={`/tourguide/list/${sessionId}`} disabled={!sessionId || isLoading || isExpired}><IonIcon icon={listOutline} slot="start" />{isExpired ? 'Tour Ended' : 'View List'}</IonButton>
+            <IonButton expand="block" fill="outline" className="view-list-btn refresh-btn" onClick={generateQR}><IonIcon icon={refreshOutline} slot="start" />Refresh QR</IonButton>
+          </>
+        )}
       </>}
     </div></IonContent>
     <IonToast isOpen={!!toastMsg} message={toastMsg} duration={3000} position="bottom" onDidDismiss={() => setToastMsg('')} />

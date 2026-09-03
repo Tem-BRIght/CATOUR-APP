@@ -64,10 +64,6 @@ const WHATS_NEW_ITEMS = [
     title: 'Cultural Forum',
     description: 'Explore community stories, local highlights, and cultural conversations from the app.'
   },
-  {
-    title: 'Offline Maps',
-    description: 'Access key map and destination information even when you are temporarily offline.'
-  }
 ];
 
 const About: React.FC = () => {
@@ -81,10 +77,10 @@ const About: React.FC = () => {
   const handleShare = async () => {
     try {
       await Share.share({
-        title: 'CATOur',
-        text: 'Discover Pasig with CATOur.',
+        title: 'CaTour',
+        text: 'Discover Pasig with CaTour.',
         url: WEBSITE_URL,
-        dialogTitle: 'Share CATOur',
+        dialogTitle: 'Share CaTour',
       });
     } catch (error) {
       if (error instanceof Error && error.message.toLowerCase().includes('cancel')) return;
@@ -113,7 +109,7 @@ const About: React.FC = () => {
         {/* App Info */}
         <div className="about-header">
           <img src="/assets/images/Pasig Logo.png" alt="CATOur Logo" />
-          <h2>CATOur</h2>
+          <h2>CaTour</h2>
           <p>Version 1.0.0 (Build 1)</p>
         </div>
 

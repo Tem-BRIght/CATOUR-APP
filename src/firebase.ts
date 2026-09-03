@@ -36,6 +36,9 @@ export const storage:   FirebaseStorage = getStorage(app);
 
 export const functions: Functions = getFunctions(app, 'us-central1');
 
+// Initialize App Check (non-blocking — failures are logged but don't crash the app)
+import('./services/appCheck').then(({ initAppCheck }) => initAppCheck(app)).catch(() => {});
+
 export const messagingPromise: Promise<Messaging | null> = (async () => {
   try {
     const supported = await isSupported();

@@ -1,27 +1,21 @@
 // services/tourScheduleService.ts
 import {
   getFirestore, collection, getDocs, doc, runTransaction, updateDoc,
-  query, where, documentId,
+  query, where, documentId, onSnapshot, Unsubscribe,
 } from 'firebase/firestore';
-import { getOrCreateSessionForSlot, addTouristToSession } from './sessionService';
+import { getOrCreateSessionForSessionSetSlot } from './sessionService';
 import { getUserProfile } from './userProfileService';
 import { createNotification } from './notificationsService';
 
 export interface TourSlot {
+  setId?: string;
+  slotId?: string;
   startTime: string;
   endTime: string;
   maxSpots: number;
   bookedCount: number;
   joinedUserIds: string[];
   date: string;
-  // CHANGED: index into the guide's RAW `availabilitySlots` array in
-  // Firestore — NOT the position of this slot in whatever filtered/sorted
-  // list the UI builds. joinTour() indexes straight into the unfiltered
-  // array, so this is the value that must be passed to it. Previously the
-  // UI passed the filtered-array position instead, which could silently
-  // book the wrong slot whenever the raw array wasn't already
-  // today-only-and-in-order.
-  rawIndex: number;
 }
 
 export interface TourSchedule {
@@ -84,6 +78,7 @@ export function resolveGuideTourTypeIds(
 }
 
 function isSlotJoinable(slot: any): boolean {
+  if (slot?.status && slot.status !== 'open') return false;
   const maxSpots = Number(slot?.maxSpots ?? 10);
   const bookedCount = Number(slot?.bookedCount ?? slot?.sessionCount ?? 0);
   if (!Number.isFinite(maxSpots) || maxSpots <= 0) return false;
@@ -114,18 +109,6 @@ export interface TourBookingConflict {
   type: 'same_tour_type_same_day' | 'time_overlap' | null;
   message?: string;
   conflictingTourName?: string;
-}
-
-function isPermissionDeniedError(error: unknown): boolean {
-  if (!error) return false;
-
-  const code = typeof (error as any)?.code === 'string' ? (error as any).code.toLowerCase() : '';
-  const message = typeof (error as any)?.message === 'string' ? (error as any).message.toLowerCase() : '';
-
-  return code === 'permission-denied'
-    || message.includes('permission denied')
-    || message.includes('missing or insufficient permissions')
-    || message.includes('insufficient permissions');
 }
 
 export function parseSlotTimeRange(date: string, startTime: string, endTime: string): { startMs: number; endMs: number } {
@@ -191,8 +174,17 @@ export function checkTourBookingConflict(
       sessionEndMs = sessionStartMs + 60 * 60 * 1000;
     }
 
-    // A tourist cannot join overlapping active registrations, regardless of
-    // tour type. A different session of the same type is valid at another time.
+    // 1. Same tour type on the same date (Rule: 1 tour type per day to every tourist)
+    if (session.tourTypeId === target.tourTypeId && sessionDate === target.date) {
+      return {
+        hasConflict: true,
+        type: 'same_tour_type_same_day',
+        message: 'You have already joined this tour type for this date. Tourists can join only one session per tour type per day.',
+        conflictingTourName: session.tourTypeName,
+      };
+    }
+
+    // 2. Overlapping date and time on the same date (Rule: conflict on different tour type but same date and time)
     if (sessionDate === target.date && sessionStartMs > 0 && sessionEndMs > 0 && !Number.isNaN(targetStart) && !Number.isNaN(targetEnd)) {
       const isOverlap = targetStart < sessionEndMs && targetEnd > sessionStartMs;
       if (isOverlap) {
@@ -237,6 +229,8 @@ export function hasTourTypeConflict(
  * that are already assigned by admins, not only slots scheduled today.
  */
 export async function getTourTypesWithSchedules(): Promise<TourTypeWithSchedules[]> {
+  return getTourTypesFromSessionSets();
+  /*
   const today = (() => {
     const d = new Date();
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -267,7 +261,7 @@ export async function getTourTypesWithSchedules(): Promise<TourTypeWithSchedules
 
   const result: TourTypeWithSchedules[] = [];
 
-  // 3. For each tour type, find matching guides with an available slot.
+  // 3. For each tour type, find matching guides with a slot assigned TODAY
   for (const [typeId, typeInfo] of tourTypesMap) {
     const guides: TourGuideSchedule[] = [];
 
@@ -350,7 +344,173 @@ export async function getTourTypesWithSchedules(): Promise<TourTypeWithSchedules
     });
   }
 
-  return result;
+  return result; */
+}
+
+async function getTourTypesFromSessionSets(): Promise<TourTypeWithSchedules[]> {
+  const setsSnap = await getDocs(query(
+    collection(db, 'tourSessionSets'),
+    where('status', '==', 'published'),
+  ));
+  const grouped = new Map<string, TourTypeWithSchedules>();
+
+  await Promise.all(setsSnap.docs.map(async (setDoc) => {
+    const set = setDoc.data() as any;
+    const slotsSnap = await getDocs(collection(db, 'tourSessionSets', setDoc.id, 'slots'));
+    const slots = slotsSnap.docs
+      .map((slotDoc) => ({ id: slotDoc.id, ...slotDoc.data() } as any))
+      .filter((slot) => isSlotJoinable(slot))
+      .map((slot) => ({
+        setId: setDoc.id,
+        slotId: slot.id,
+        startTime: String(slot.startTime || ''),
+        endTime: String(slot.endTime || ''),
+        maxSpots: Number(slot.maxSpots || 0),
+        bookedCount: Number(slot.bookedCount || 0),
+        joinedUserIds: Array.isArray(slot.joinedUserIds) ? slot.joinedUserIds : [],
+        date: String(slot.date || ''),
+        rawIndex: 0,
+      }));
+    if (slots.length === 0) return;
+
+    const guide = {
+      guideId: String(set.guideId || ''),
+      guideName: String(set.guideName || 'Unknown Guide'),
+      destinationName: String(set.destinationNames?.[0] || 'Unknown'),
+      destinationId: String(set.destinationIds?.[0] || ''),
+      date: slots[0].date,
+      slots,
+    } as TourGuideSchedule;
+    const typeId = String(set.tourTypeId || '');
+    if (!typeId) return;
+    const existing = grouped.get(typeId);
+    if (existing) existing.guides.push(guide);
+    else grouped.set(typeId, {
+      id: typeId,
+      name: String(set.tourTypeName || 'Tour'),
+      places: Array.isArray(set.destinationNames) ? set.destinationNames : [],
+      guides: [guide],
+    });
+  }));
+
+  return Array.from(grouped.values());
+}
+
+/**
+ * subscribeTourTypesWithSchedules
+ * Real-time version of getTourTypesWithSchedules(). Subscribes to changes
+ * in both `tourTypes` and `tourGuides` collections so the UI updates
+ * instantly when an admin adds/removes tour types or guides modify slots.
+ *
+ * Returns an unsubscribe function to clean up the listeners.
+ */
+export function subscribeTourTypesWithSchedules(
+  onChange: (data: TourTypeWithSchedules[]) => void,
+  onError?: (error: Error) => void
+): Unsubscribe {
+  let tourTypesData = new Map<string, { name: string; description?: string; duration?: string; destinationIds: string[] }>();
+  let guidesData: Array<{ id: string; data: any }> = [];
+
+  const recompute = () => {
+    const today = (() => {
+      const d = new Date();
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    })();
+
+    if (tourTypesData.size === 0) {
+      onChange([]);
+      return;
+    }
+
+    const result: TourTypeWithSchedules[] = [];
+
+    for (const [typeId, typeInfo] of tourTypesData) {
+      const guides: TourGuideSchedule[] = [];
+
+      for (const { id: guideId, data: guideData } of guidesData) {
+        const tourTypeIds = resolveGuideTourTypeIds(guideData, tourTypesData as any);
+        if (!tourTypeIds.includes(typeId)) continue;
+
+        const rawSlots: any[] = guideData.availabilitySlots || [];
+        const upcomingSlots = rawSlots
+          .map((s: any, rawIndex: number) => ({ ...s, rawIndex }))
+          .filter((s: any) => isSlotJoinable({ ...s, bookedCount: s.bookedCount ?? s.sessionCount ?? 0 }));
+
+        if (upcomingSlots.length === 0) continue;
+
+        guides.push({
+          guideId,
+          guideName: `${guideData.firstName || ''} ${guideData.lastName || ''}`.trim() || 'Unknown Guide',
+          guidePhotoUrl: guideData.photoUrl || guideData.img || '',
+          destinationName: guideData.assignedDestName || 'Unknown',
+          destinationId: guideData.assignedDestId || '',
+          date: upcomingSlots[0]?.date || today,
+          slots: upcomingSlots.map((s: any) => ({
+            setId: '',
+            slotId: '',
+            startTime: s.startTime,
+            endTime: s.endTime,
+            maxSpots: s.maxSpots ?? 10,
+            bookedCount: s.bookedCount ?? 0,
+            joinedUserIds: s.joinedUserIds ?? [],
+            date: s.date,
+            rawIndex: s.rawIndex,
+          })),
+        });
+      }
+
+      if (guides.length > 0) {
+        result.push({
+          id: typeId,
+          name: typeInfo.name,
+          description: typeInfo.description,
+          duration: typeInfo.duration,
+          places: [],
+          guides,
+        });
+      }
+    }
+
+    onChange(result);
+  };
+
+  const unsubTypes = onSnapshot(
+    collection(db, 'tourTypes'),
+    (snap) => {
+      tourTypesData.clear();
+      snap.docs.forEach((doc) => {
+        const data = doc.data();
+        tourTypesData.set(doc.id, {
+          name: data.name || 'Unnamed',
+          description: data.description || '',
+          duration: data.duration || '',
+          destinationIds: Array.isArray(data.destinations) ? data.destinations : [],
+        });
+      });
+      recompute();
+    },
+    (err) => {
+      console.error('[tourScheduleService] tourTypes onSnapshot error:', err);
+      onError?.(err);
+    }
+  );
+
+  const unsubGuides = onSnapshot(
+    collection(db, 'tourGuides'),
+    (snap) => {
+      guidesData = snap.docs.map((doc) => ({ id: doc.id, data: doc.data() }));
+      recompute();
+    },
+    (err) => {
+      console.error('[tourScheduleService] tourGuides onSnapshot error:', err);
+      onError?.(err);
+    }
+  );
+
+  return () => {
+    unsubTypes();
+    unsubGuides();
+  };
 }
 
 /**
@@ -381,6 +541,18 @@ export interface UpcomingSlotGroup {
  * Grouped and sorted by date, then by start time within each date.
  */
 export async function getUpcomingSlotsForTourType(typeId: string): Promise<UpcomingSlotGroup[]> {
+  const sessionSetTypes = await getTourTypesFromSessionSets();
+  const groups = new Map<string, UpcomingSlotEntry[]>();
+  sessionSetTypes.find((type) => type.id === typeId)?.guides.forEach((guide) => {
+    guide.slots.filter((slot) => slot.date > new Date().toISOString().slice(0, 10)).forEach((slot) => {
+      const entry = { ...slot, guideId: guide.guideId, guideName: guide.guideName, guidePhotoUrl: guide.guidePhotoUrl };
+      groups.set(slot.date, [...(groups.get(slot.date) || []), entry]);
+    });
+  });
+  return Array.from(groups.entries())
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([date, slots]) => ({ date, slots: slots.sort((a, b) => a.startTime.localeCompare(b.startTime)) }));
+  /*
   const today = (() => {
     const d = new Date();
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -435,7 +607,7 @@ export async function getUpcomingSlotsForTourType(typeId: string): Promise<Upcom
     .map(([date, slots]) => ({
       date,
       slots: slots.sort((a, b) => a.startTime.localeCompare(b.startTime)),
-    }));
+    })); */
 }
 
 /**
@@ -472,6 +644,8 @@ export async function getTourSchedules(options?: { guideId?: string; status?: st
       destinationId: data.assignedDestId || '',
       date: firstSlot.date,
       slots: futureSlots.map((s: any) => ({
+        setId: '',
+        slotId: '',
         startTime: s.startTime,
         endTime: s.endTime,
         maxSpots: s.maxSpots ?? 10,
@@ -507,30 +681,15 @@ export async function getTourSchedules(options?: { guideId?: string; status?: st
  */
 export async function joinTour(
   userId: string,
-  guideId: string,
-  slotIndex: number,
+  setId: string | number,
+  slotId: string | number,
   tourTypeId: string,
   tourTypeName: string,
   tourist: { name: string; email: string },
 ): Promise<void> {
   if (!userId) throw new Error('User not logged in');
-
-  let userProfile: Awaited<ReturnType<typeof getUserProfile>> | null = null;
-  try {
-    userProfile = await getUserProfile(userId);
-  } catch (error) {
-    const code = typeof (error as any)?.code === 'string' ? (error as any).code.toLowerCase() : '';
-    const message = typeof (error as any)?.message === 'string' ? (error as any).message.toLowerCase() : '';
-    const isPermissionDenied = code === 'permission-denied'
-      || message.includes('permission denied')
-      || message.includes('missing or insufficient permissions')
-      || message.includes('insufficient permissions');
-
-    if (!isPermissionDenied) throw error;
-    userProfile = null;
-  }
-
-  if (userProfile && !userProfile.emailVerified) {
+  const userProfile = await getUserProfile(userId);
+  if (!userProfile?.emailVerified) {
     throw new Error('Please verify your profile before joining a tour.');
   }
   if (!tourist.email?.trim()) {
@@ -552,21 +711,19 @@ export async function joinTour(
     }
   ));
 
-  const guideRef = doc(db, 'tourGuides', guideId);
+  const sessionSetId = String(setId);
+  const sessionSlotId = String(slotId);
+  const slotRef = doc(db, 'tourSessionSets', sessionSetId, 'slots', sessionSlotId);
+  const setRef = doc(db, 'tourSessionSets', sessionSetId);
 
   // Returned out of the transaction so the session-sync step below has
   // everything it needs without a second read.
   const bookedSlot = await runTransaction(db, async (transaction) => {
-    const guideSnap = await transaction.get(guideRef);
-    if (!guideSnap.exists()) throw new Error('Guide not found');
-
-    const data = guideSnap.data();
-    const slots = data.availabilitySlots;
-    if (!slots || !Array.isArray(slots) || slotIndex >= slots.length) {
-      throw new Error('Invalid slot index');
-    }
-
-    const slot = slots[slotIndex];
+    const setSnap = await transaction.get(setRef);
+    const slotSnap = await transaction.get(slotRef);
+    if (!setSnap.exists() || !slotSnap.exists()) throw new Error('Tour session set or slot not found');
+    const set = setSnap.data() as any;
+    const slot = slotSnap.data() as any;
     if (!slot || typeof slot !== 'object') {
       throw new Error('Invalid slot data');
     }
@@ -606,25 +763,20 @@ export async function joinTour(
       throw new Error('You have already joined this slot');
     }
 
-    // Update the slot
-    const updatedSlot = {
-      ...slot,
+    transaction.update(slotRef, {
       bookedCount: bookedCount + 1,
-      sessionCount: sessionCount + 1,
       joinedUserIds: [...joinedUserIds, userId],
-    };
-    const newSlots = [...slots];
-    newSlots[slotIndex] = updatedSlot;
-
-    transaction.update(guideRef, { availabilitySlots: newSlots });
+      status: bookedCount + 1 >= maxSpots ? 'full' : 'open',
+    });
 
     return {
       date: slot.date as string,
       startTime: slot.startTime as string,
       endTime: slot.endTime as string,
-      destinationId: data.assignedDestId || '',
-      destinationName: data.assignedDestName || 'Unknown',
-      guideName: `${data.firstName || ''} ${data.lastName || ''}`.trim() || 'Unknown Guide',
+      destinationId: String(set.destinationIds?.[0] || ''),
+      destinationName: String(set.destinationNames?.[0] || 'Unknown'),
+      guideId: String(set.guideId || ''),
+      guideName: String(set.guideName || 'Unknown Guide'),
     };
   });
 
@@ -633,46 +785,33 @@ export async function joinTour(
   // (guideId + startTime) before creating one, so this is safe to call
   // whether or not the guide has already generated a QR for this slot.
   try {
-    const session = await getOrCreateSessionForSlot({
-      destinationId: bookedSlot.destinationId,
-      destinationName: bookedSlot.destinationName,
-      tourTypeId,
-      tourTypeName,
-      guideId,
-      guideName: bookedSlot.guideName,
-      date: bookedSlot.date,
-      startTime: bookedSlot.startTime,
-      endTime: bookedSlot.endTime,
+    // Use profile name if available, fallback to provided name
+    const profileName = userProfile?.name?.firstname
+      ? `${userProfile.name.firstname} ${userProfile.name.surname || ''}`.trim()
+      : userProfile?.displayName || tourist.name;
+
+    const session = await getOrCreateSessionForSessionSetSlot({
+      setId: sessionSetId,
+      slotId: sessionSlotId,
+      initialTourist: {
+        uid: userId,
+        name: profileName || 'Tourist',
+        email: tourist.email || '',
+        joinedAt: new Date().toISOString(),
+      },
     });
 
-    await addTouristToSession(session.id, {
-      uid: userId,
-      name: tourist.name || 'Tourist',
-      email: tourist.email || '',
-      joinedAt: new Date().toISOString(),
-    });
     await createNotification({
       userId,
-      type: 'join_confirmed',
+      type: 'reserved',
       title: 'Tour Joined',
       message: `You have joined the tour "${session.destinationName}" with guide ${bookedSlot.guideName}.`,
-      sessionId: session.id,
     });
   } catch (err) {
-    // The slot reservation is the real join. If the mirrored session write is
-    // blocked by Firestore rules, we still keep the user joined and allow the
-    // UI to proceed; the permissions issue should be visible in logs, but it
-    // should not fail the whole action for a user who was already admitted.
-    if (isPermissionDeniedError(err)) {
-      console.warn('[tourScheduleService] joinTour: session mirror blocked by Firestore rules, but slot reservation was successful.', {
-        guideId,
-        slotIndex,
-        error: err,
-      });
-      return;
-    }
-
-    console.error('[tourScheduleService] joinTour: failed to sync session record for guide/slot', guideId, slotIndex, err);
+    // Do not report a successful join when the shared session record was not
+    // written. The slot reservation is still retained for manual recovery;
+    // Firestore rules should allow this service to write both records.
+    console.error('[tourScheduleService] joinTour: failed to sync session record', setId, slotId, err);
     throw err;
   }
 }

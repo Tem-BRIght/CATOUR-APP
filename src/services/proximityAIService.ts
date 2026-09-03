@@ -5,38 +5,19 @@
 // client. Geofencing, cooldown, and narration caching are all unchanged.
 // ─────────────────────────────────────────────────────────────────────────
 
-import { httpsCallable } from 'firebase/functions';
 import { haversineKm } from './distance';
 import { fetchDestinations } from './destinationService';
 import { Destination } from '../types';
-import { firestore, functions } from '../firebase';
+import { firestore } from '../firebase';
 import { collection, addDoc, serverTimestamp } from 'firebase/firestore';
+import { CATOUR_APP_GUIDE } from './catourAppGuide';
+import { callGroqChat } from './groqClient';
 
 // ── Config ────────────────────────────────────────────────────────────────────
 
 export const DEFAULT_TRIGGER_RADIUS_M = 100;
 const RETRIGGER_COOLDOWN_MS = 6 * 60 * 60 * 1000; // 6 hours
 const NARRATION_CACHE_MS = 24 * 60 * 60 * 1000; // 24 hours
-
-// NEW — callable client for the groqChat Cloud Function (same shape as in
-// aiService.ts — kept duplicated rather than shared to avoid a circular
-// service dependency; feel free to hoist this into a tiny groqClient.ts if
-// a third caller ever needs it).
-interface GroqChatMessage {
-  role: 'system' | 'user' | 'assistant';
-  content: string;
-}
-interface GroqChatRequest {
-  messages: GroqChatMessage[];
-  model?: string;
-  temperature?: number;
-  max_tokens?: number;
-  top_p?: number;
-}
-interface GroqChatResponse {
-  reply: string;
-}
-const callGroqChat = httpsCallable<GroqChatRequest, GroqChatResponse>(functions, 'groqChat');
 
 export type TriggerSource = 'gps' | 'qr' | 'manual';
 
@@ -191,6 +172,7 @@ export async function generateArrivalNarration(
     const systemPrompt =
       'You are ALI, a warm, knowledgeable local tour guide for the CATOUR app in Pasig City. ' +
       'You are speaking OUT LOUD to a tourist who has just arrived in person at this destination. ' +
+      CATOUR_APP_GUIDE + '\n\n' +
       'Greet them warmly and share 2-4 short, natural spoken sentences highlighting what makes this place special, ' +
       'its quick history, and a helpful tip for exploring it. Use ONLY the facts provided below; do not invent ' +
       'prices, hours, or details that are not given. Plain spoken English or natural Taglish only — ' +

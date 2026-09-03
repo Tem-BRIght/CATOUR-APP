@@ -36,8 +36,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useLocation, useHistory } from 'react-router-dom';
 import { IonAlert, IonIcon } from '@ionic/react';
-import { App } from '@capacitor/app';
-import { Capacitor } from '@capacitor/core';
 import {
   close,
   playSkipForward,
@@ -47,12 +45,14 @@ import {
   mapOutline,
   expandOutline,
   contractOutline,
+  removeOutline,
   chatbubblesOutline,
   timeOutline,
   restaurantOutline,
   informationCircleOutline,
 } from 'ionicons/icons';
 import { useProximityAIOptional } from '../../context/Proximityaicontext';
+import { usePermissions } from '../../context/PermissionsContext';
 import { useSpeechRecognition } from '../../hooks/useSpeechRecognition';
 import { IntegratedRouteMap } from './AIGuide';
 import './ProximityAITalkingOverlay.css';
@@ -75,7 +75,7 @@ const fetchUserCoords = (): Promise<{ lat: number; lng: number } | null> => {
 const ProximityAITalkingOverlay: React.FC = () => {
   const proximityAI = useProximityAIOptional();
   const location = useLocation();
-  const history = useHistory();
+  const { isGranted } = usePermissions();
 
   const [micError, setMicError] = useState('');
   const [dragCancel, setDragCancel] = useState(false);
@@ -94,7 +94,6 @@ const ProximityAITalkingOverlay: React.FC = () => {
   } | null>(null);
   const [userCoords, setUserCoords] = useState<{ lat: number; lng: number } | null>(null);
   const routeDragRef = React.useRef<{ startX: number; startY: number; originX: number; originY: number } | null>(null);
-  const routeDragPointerIdRef = React.useRef<number | null>(null);
   const routeDragMovedRef = React.useRef(false);
 
   const {
@@ -106,6 +105,7 @@ const ProximityAITalkingOverlay: React.FC = () => {
     reset: micReset,
   } = useSpeechRecognition({
     lang: 'en-US',
+    enabled: isGranted('voice'),
     onFinalResult: async (text: string) => {
       const trimmed = text.trim();
       if (!trimmed) return;
@@ -115,6 +115,7 @@ const ProximityAITalkingOverlay: React.FC = () => {
       const routeDestination = routeMatch ?? (isRouteRequest ? proximityAI?.destination : null);
       if (routeDestination) {
         const routeTarget = {
+          ...routeDestination,
           id: routeDestination.id,
           lat: routeDestination.lat,
           lng: routeDestination.lng,
@@ -139,11 +140,15 @@ const ProximityAITalkingOverlay: React.FC = () => {
     onError: (message: string) => setMicError(message),
   });
 
-  const [showExitAlert, setShowExitAlert] = useState(false);
-
-  // NOTE: only the Home screen owns the native back-button exit confirmation.
-  // This overlay is mounted globally and previously registered a second listener
-  // that raced with Home's own exit alert on Android.
+  useEffect(() => {
+    if (!proximityAI) return;
+    const currentPath = location.pathname.toLowerCase();
+    const isProximityRoute = ['/home', '/popular', '/recommended', '/notifications', '/maps', '/destination']
+      .some(path => currentPath.startsWith(path));
+    if (!isProximityRoute && (proximityAI.destination || proximityAI.isGenericMode || proximityAI.status !== 'idle')) {
+      proximityAI.dismiss();
+    }
+  }, [location.pathname, proximityAI]);
 
   // Rules of Hooks: every hook above must run on every render, so this
   // early-return check has to come after all of them, not before.
@@ -187,11 +192,6 @@ const ProximityAITalkingOverlay: React.FC = () => {
     }
   };
 
-  const openRouteMapFromMinimized = () => {
-    setRouteMapMinimized(false);
-    setRouteMapMaximized(false);
-  };
-
   const toggleRouteMapMaximized = () => {
     if (routeMapMaximized) {
       setRouteMapMaximized(false);
@@ -201,17 +201,8 @@ const ProximityAITalkingOverlay: React.FC = () => {
     }
   };
 
-  const handleRouteMapDragStart = (event: React.PointerEvent<HTMLElement>) => {
-    if (!routeMapOpen || !routeDestination) return;
-
-    const target = event.target as HTMLElement | null;
-    if (target && target !== event.currentTarget && target.closest('button, [role="button"], ion-button')) {
-      return;
-    }
-
-    routeDragMovedRef.current = false;
-    routeDragPointerIdRef.current = event.pointerId;
-    event.currentTarget.setPointerCapture(event.pointerId);
+  const handleRouteMapDragStart = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (!routeMapMinimized || routeMapMaximized) return;
     routeDragRef.current = {
       startX: event.clientX,
       startY: event.clientY,
@@ -221,8 +212,8 @@ const ProximityAITalkingOverlay: React.FC = () => {
     event.preventDefault();
   };
 
-  const handleRouteMapDragMove = (event: React.PointerEvent<HTMLElement>) => {
-    if (!routeDragRef.current) return;
+  const handleRouteMapDragMove = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (!routeMapMinimized || routeMapMaximized || !routeDragRef.current) return;
     const dx = event.clientX - routeDragRef.current.startX;
     const dy = event.clientY - routeDragRef.current.startY;
     if (Math.abs(dx) > 4 || Math.abs(dy) > 4) {
@@ -234,31 +225,11 @@ const ProximityAITalkingOverlay: React.FC = () => {
     });
   };
 
-  const handleRouteMapDragEnd = (event?: React.PointerEvent<HTMLElement>) => {
-    if (event && routeDragPointerIdRef.current !== null && event.currentTarget.hasPointerCapture(routeDragPointerIdRef.current)) {
-      event.currentTarget.releasePointerCapture(routeDragPointerIdRef.current);
-    }
-    routeDragPointerIdRef.current = null;
+  const handleRouteMapDragEnd = () => {
     routeDragRef.current = null;
   };
 
-  const handleExitConfirmed = async () => {
-    setShowExitAlert(false);
-    if (Capacitor.isNativePlatform()) {
-      try {
-        await App.exitApp();
-      } catch {
-        if (typeof window !== 'undefined') {
-          window.close();
-        }
-      }
-      return;
-    }
-
-    if (typeof window !== 'undefined') {
-      window.close();
-    }
-  };
+  const history = useHistory();
 
   const handleChipClick = async (chipPrompt: string) => {
     if (isLoading || micListening) return;
@@ -272,7 +243,7 @@ const ProximityAITalkingOverlay: React.FC = () => {
       ? `Tell me more about ${destination.title}`
       : 'Recommend must-visit places in Pasig';
     safeDismiss();
-    history.push(`/AIGuide?q=${encodeURIComponent(query)}`);
+    history.push(`/ai-guide?q=${encodeURIComponent(query)}`);
   };
 
   const suggestionChips = destination
@@ -289,7 +260,7 @@ const ProximityAITalkingOverlay: React.FC = () => {
       ];
 
   const handlePressStart = (e: React.PointerEvent) => {
-    e.preventDefault();
+    if (e.cancelable) e.preventDefault();
     if (micListening) return;
     if (!micSupported) {
       setMicError('Voice input is not supported on this device.');
@@ -320,7 +291,7 @@ const ProximityAITalkingOverlay: React.FC = () => {
   };
 
   const handlePressEnd = async (e: React.PointerEvent) => {
-    e.preventDefault();
+    if (e.cancelable) e.preventDefault();
 
     const shouldCancel = dragCancel && holdStartRef.current && micListening;
     holdStartRef.current = null;
@@ -340,13 +311,10 @@ const ProximityAITalkingOverlay: React.FC = () => {
   return (
     <>
       <IonAlert
-        isOpen={showExitAlert}
+        isOpen={false}
         header="Exit application?"
         message="Do you want to exit the application?"
-        buttons={[
-          { text: 'No', role: 'cancel', handler: () => setShowExitAlert(false) },
-          { text: 'Yes', handler: handleExitConfirmed },
-        ]}
+        buttons={['No', { text: 'Yes', handler: () => undefined }]}
       />
 
       <div className="ai-talking-backdrop">
@@ -482,82 +450,40 @@ const ProximityAITalkingOverlay: React.FC = () => {
           </div>
         </div>
 
-        {!routeMapOpen && routeDestination && (
-          <button
-            type="button"
-            className="ai-route-map-reopen-pill"
-            onClick={() => {
-              setRouteMapOpen(true);
-              setRouteMapMinimized(false);
-              setRouteMapMaximized(false);
-            }}
-            style={{
-              position: 'fixed',
-              right: '16px',
-              bottom: '80px',
-              zIndex: 10001,
-              border: '0',
-              borderRadius: '999px',
-              background: 'linear-gradient(135deg, #ffffff 0%, #eaf3ff 100%)',
-              color: '#0f172a',
-              fontWeight: 700,
-              fontSize: '13px',
-              padding: '10px 16px',
-              boxShadow: '0 10px 28px rgba(0, 0, 0, 0.18)',
-              cursor: 'pointer',
-            }}
-          >
-            <IonIcon icon={mapOutline} />
-            <span style={{ marginLeft: '8px' }}>Reopen route</span>
-          </button>
-        )}
-
         {routeMapOpen && routeDestination && (
           <div
             className={`ai-route-map-overlay${routeMapMinimized ? ' minimized' : ''}${routeMapMaximized ? ' maximized' : ''}`}
-            style={routeMapOpen && routeDestination ? { left: routeMapPosition.x, top: routeMapPosition.y, right: 'auto', bottom: 'auto' } : undefined}
-            onPointerDown={routeMapOpen && routeDestination ? handleRouteMapDragStart : undefined}
-            onPointerMove={routeMapOpen && routeDestination ? handleRouteMapDragMove : undefined}
+            style={routeMapMinimized ? { left: routeMapPosition.x, top: routeMapPosition.y, right: 'auto', bottom: 'auto' } : undefined}
+            onPointerDown={routeMapMinimized ? handleRouteMapDragStart : undefined}
+            onPointerMove={routeMapMinimized ? handleRouteMapDragMove : undefined}
             onPointerUp={handleRouteMapDragEnd}
             onPointerLeave={handleRouteMapDragEnd}
+            onClick={routeMapMinimized ? () => {
+              if (routeDragMovedRef.current) {
+                routeDragMovedRef.current = false;
+                return;
+              }
+              toggleRouteMapMinimized();
+            } : undefined}
           >
             {routeMapMinimized ? (
-              <button
-                type="button"
-                className="ai-route-map-mini-pill"
-                aria-label="Open route map"
-                title="Open route map"
-                onPointerDown={(event) => {
-                  event.stopPropagation();
-                  handleRouteMapDragStart(event);
-                }}
-                onPointerMove={(event) => {
-                  event.stopPropagation();
-                  handleRouteMapDragMove(event);
-                }}
-                onPointerUp={(event) => {
-                  event.stopPropagation();
-                  handleRouteMapDragEnd();
-                  if (!routeDragMovedRef.current) {
-                    openRouteMapFromMinimized();
-                  }
-                  routeDragMovedRef.current = false;
-                }}
-                onPointerLeave={() => {
-                  handleRouteMapDragEnd();
-                }}
-                onPointerCancel={() => {
-                  handleRouteMapDragEnd();
-                }}
-                onClick={(event) => {
-                  event.preventDefault();
-                }}
-              >
+              <div className="ai-route-map-mini-pill" aria-label="Expand route map">
                 <IonIcon icon={mapOutline} />
-                <span>Open</span>
-              </button>
+                <span>Map</span>
+              </div>
             ) : (
               <>
+                <button
+                  className="ai-route-map-minimize"
+                  aria-label="Minimize route map"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setRouteMapMinimized(true);
+                    setRouteMapMaximized(false);
+                  }}
+                >
+                  <IonIcon icon={removeOutline} />
+                </button>
                 <button
                   className="ai-route-map-maximize"
                   aria-label={routeMapMaximized ? 'Restore route map size' : 'Maximize route map'}
@@ -565,7 +491,6 @@ const ProximityAITalkingOverlay: React.FC = () => {
                     e.stopPropagation();
                     toggleRouteMapMaximized();
                   }}
-                  slot="end"
                 >
                   <IonIcon icon={routeMapMaximized ? contractOutline : expandOutline} />
                 </button>
@@ -576,7 +501,6 @@ const ProximityAITalkingOverlay: React.FC = () => {
                     e.stopPropagation();
                     closeRouteMap();
                   }}
-                  slot="end"
                 >
                   <IonIcon icon={close} />
                 </button>

@@ -19,7 +19,7 @@ import {
   mapOutline,
   personOutline,
   bugOutline,
-  chatbubbleEllipsesOutline,
+  chatbubblesOutline,
   callOutline,
   mailOutline,
   helpCircleOutline
@@ -174,7 +174,7 @@ const Help: React.FC = () => {
             <IonLabel><strong>Contact Options</strong></IonLabel>
           </IonItem>
           <IonItem button onClick={() => router.push('/settings/contact-support')}>
-            <IonIcon icon={chatbubbleEllipsesOutline} slot="start" />
+            <IonIcon icon={chatbubblesOutline} slot="start" />
             <IonLabel>
               <h2>Live Chat & Contact Support</h2>
               <p>Send a ticket or reach out to CATO</p>

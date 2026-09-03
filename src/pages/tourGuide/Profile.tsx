@@ -140,9 +140,6 @@ const Profile: React.FC = () => {
             if (!data.img && data.photoUrl) data.img = data.photoUrl;
           }
         }
-        if (data.address && typeof data.address !== 'string') {
-          data.address = (data.address as any).full || '';
-        }
         setProfile(data);
       } catch (err) {
         console.error('Failed to load profile:', err);

@@ -44,7 +44,7 @@ import {
   TourTypeWithSchedules,
   UpcomingSlotGroup,
 } from '../../../services/tourScheduleService';
-import { cancelJoinedSession, getUserJoinedSessions, subscribeUserJoinedSessions } from '../../../services/sessionService';
+import { cancelJoinedSession, subscribeUserJoinedSessions } from '../../../services/sessionService';
 import type { TourSession } from '../../../services/sessionService';
 import { getFeedback, GuideFeedbackDoc } from '../../../services/feedbackService';
 import { firestore } from '../../../firebase';
@@ -107,15 +107,15 @@ const isSlotTimeExpired = (dateStr: string, startTime: string): boolean => {
 
 // ─── Merged slot shape used by the modal ───────────────────────────────────
 // A tour type can be offered by more than one guide on the same day, so the
-// modal shows the latest slot across all of that type's guides for today —
-// each entry still remembers which guide + rawIndex it came from, since
-// that's what joinTour() needs.
+// modal shows every available slot across all of that type's guides. Each
+// entry carries the Session Set and slot identity used by joinTour().
 
 export interface MergedSlot {
+  setId: string;
+  slotId: string;
   guideId: string;
   guideName: string;
   guidePhotoUrl?: string;
-  rawIndex: number;
   date: string;
   startTime: string;
   endTime: string;
@@ -129,10 +129,11 @@ export const getLatestTodaySlots = (type: TourTypeWithSchedules): MergedSlot[] =
   type.guides.forEach((guide) => {
     guide.slots.forEach((slot) => {
       merged.push({
+        setId: slot.setId || '',
+        slotId: slot.slotId || '',
         guideId: guide.guideId,
         guideName: guide.guideName,
         guidePhotoUrl: guide.guidePhotoUrl,
-        rawIndex: slot.rawIndex,
         date: slot.date,
         startTime: slot.startTime,
         endTime: slot.endTime,
@@ -148,7 +149,7 @@ export const getLatestTodaySlots = (type: TourTypeWithSchedules): MergedSlot[] =
     .filter((slot) => slot.date === today)
     .sort((a, b) => a.startTime.localeCompare(b.startTime));
 
-  return todaySlots.length > 0 ? [todaySlots[todaySlots.length - 1]] : [];
+  return todaySlots;
 };
 
 const getMergedSlots = (type: TourTypeWithSchedules): MergedSlot[] => getLatestTodaySlots(type);
@@ -192,25 +193,8 @@ const TourPage: React.FC = () => {
   const [joinedSessions, setJoinedSessions] = useState<TourSession[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
 
-  const loadJoinedSessions = async () => {
-    if (!user?.uid) {
-      setJoinedSessions([]);
-      return;
-    }
-    setHistoryLoading(true);
-    try {
-      const sessions = await getUserJoinedSessions(user.uid);
-      setJoinedSessions(sessions);
-    } catch (err) {
-      console.error('Failed to load tour history:', err);
-    } finally {
-      setHistoryLoading(false);
-    }
-  };
-
   useEffect(() => {
     if (!user?.uid) return;
-    loadJoinedSessions();
     const unsubscribe = subscribeUserJoinedSessions(user.uid, (sessions) => {
       setJoinedSessions(sessions);
       setHistoryLoading(false);
@@ -263,20 +247,16 @@ const TourPage: React.FC = () => {
   }, [activeSlotsTypeId]);
 
   // ── Join handler ────────────────────────────────────────────────────────
-  // CHANGED: `slotIndex` here is always a rawIndex (position in the guide's
-  // raw availabilitySlots array), never a position in a filtered UI list —
-  // see the note on TourSlot.rawIndex in tourScheduleService.ts.
-
-  const handleJoin = async (guideId: string, rawIndex: number, tourTypeId: string, tourTypeName: string) => {
+  const handleJoin = async (setId: string, slotId: string, tourTypeId: string, tourTypeName: string) => {
     if (!user) {
       setToastMsg('Please log in to join a tour.');
       return;
     }
-    const key = `${guideId}-${rawIndex}`;
+    const key = `${setId}-${slotId}`;
     if (joining === key || joining) return;
     setJoining(key);
     try {
-      await joinTour(user.uid, guideId, rawIndex, tourTypeId, tourTypeName, {
+      await joinTour(user.uid, setId, slotId, tourTypeId, tourTypeName, {
         name: user.displayName || 'Tourist',
         email: user.email || '',
       });
@@ -284,7 +264,6 @@ const TourPage: React.FC = () => {
       setActiveSlotsTypeId(null);
       setSelectedSegment('history');
       await loadData();
-      void loadJoinedSessions();
       if (activeSlotsTypeId) {
         getUpcomingSlotsForTourType(activeSlotsTypeId)
           .then(setUpcomingGroups)
@@ -316,19 +295,19 @@ const TourPage: React.FC = () => {
     }
 
     try {
-      await cancelJoinedSession(session.id, user.uid, reason);
+      const sourceSessionId = session.sourceSessionId || session.id;
+      await cancelJoinedSession(sourceSessionId, user.uid, reason);
       const cancelledAt = new Date().toISOString();
-      const cancelledSession: TourSession = {
-        ...session,
-        id: `${session.id}__cancelled__${cancelledAt}`,
-        status: 'Cancelled',
-        cancelReason: reason.trim(),
-        cancelledAt,
-      };
-      setJoinedSessions((current) => [
-        ...current.filter((item) => item.id !== session.id),
-        cancelledSession,
-      ]);
+      setJoinedSessions((current) => current.map((item) =>
+        item.id === session.id
+          ? {
+              ...item,
+              status: 'Cancelled',
+              cancelReason: reason.trim(),
+              cancelledAt,
+            }
+          : item
+      ));
       setToastMsg('Joined tour cancelled. A slot has been freed up.');
       await loadData();
       if (activeSlotsTypeId) {
@@ -345,7 +324,8 @@ const TourPage: React.FC = () => {
     if (!user?.uid) return;
     setFeedbackLoading(true);
     try {
-      const feedback = await getFeedback(session.id, user.uid);
+      const sourceSessionId = session.sourceSessionId || session.id;
+      const feedback = await getFeedback(sourceSessionId, user.uid);
       let places = session.itinerary || [];
 
       if (places.length === 0 && session.tourTypeId) {
@@ -552,12 +532,8 @@ const TourPage: React.FC = () => {
                     const isEnded = s.status === 'ended';
                     const isActive = s.status === 'active';
                     const isCheckedIn = !!(user?.uid && s.checkedInUids?.includes(user.uid));
-                    const dotClass = isCancelled
-                      ? 'ht-dot--cancelled'
-                      : isEnded ? 'ht-dot--completed' : 'ht-dot--confirmed';
-                    const pillClass = isCancelled
-                      ? 'ht-status-pill--cancelled'
-                      : isEnded ? 'ht-status-pill--completed' : 'ht-status-pill--confirmed';
+                    const dotClass = isCancelled ? 'ht-dot--cancelled' : isEnded ? 'ht-dot--completed' : 'ht-dot--confirmed';
+                    const pillClass = isCancelled ? 'ht-status-pill--cancelled' : isEnded ? 'ht-status-pill--completed' : 'ht-status-pill--confirmed';
                     const pillLabel = isCancelled
                       ? 'Cancelled'
                       : isEnded
@@ -585,18 +561,15 @@ const TourPage: React.FC = () => {
                           <span className={`ht-status-pill ${pillClass}`}>{pillLabel}</span>
                         </div>
 
-                        {s.status === 'Cancelled' && (
-                          <p style={{ margin: '10px 0 0', color: '#b91c1c', fontSize: '12px', lineHeight: 1.5 }}>
-                            <IonIcon icon={closeOutline} /> Reason: {s.cancelReason || 'No reason provided'}
-                          </p>
-                        )}
+
 
                         {/* Tap to reopen the same tour session view if checked in */}
                         <div
                           className="ht-dest-row"
                           onClick={() => {
+                            if (isCancelled) return;
                             if (isCheckedIn || isEnded) {
-                              router.push(`/tour-session/${s.id}`, 'forward');
+                              router.push(`/tour-session/${s.sourceSessionId || s.id}`, 'forward');
                             } else {
                               setToastMsg('Please scan the Tour Guide’s QR code to check in and access the live session.');
                             }
@@ -644,14 +617,24 @@ const TourPage: React.FC = () => {
                         </div>
 
                         <div className="ht-actions">
-                          {!isEnded && isCheckedIn && (
+                          {isCancelled && s.cancelReason && (
+                            <IonButton
+                              fill="clear"
+                              size="small"
+                              className="ht-action-btn ht-action-btn--cancel"
+                              disabled
+                            >
+                              Cancelled: {s.cancelReason}
+                            </IonButton>
+                          )}
+                          {!isEnded && isCheckedIn && !isCancelled && (
                             <IonButton
                               fill="clear"
                               size="small"
                               className="ht-action-btn"
                               onClick={(e) => {
                                 e.stopPropagation();
-                                router.push(`/tour-session/${s.id}`, 'forward');
+                                router.push(`/tour-session/${s.sourceSessionId || s.id}`, 'forward');
                               }}
                             >
                               View Session
@@ -730,14 +713,15 @@ const TourPage: React.FC = () => {
                   // start time has passed (same day), it can no longer be
                   // joined, even though the day itself hasn't changed yet.
                   const expired = isSlotTimeExpired(slot.date, slot.startTime);
-                  const conflict = checkTourBookingConflict(joinedSessions, {
+                  const activeSessions = joinedSessions.filter(s => s.status !== 'Cancelled');
+                  const conflict = checkTourBookingConflict(activeSessions, {
                     tourTypeId: activeType.id,
                     date: slot.date,
                     startTime: slot.startTime,
                     endTime: slot.endTime,
                   }, user?.uid);
                   const hasConflict = conflict.hasConflict && !isJoined;
-                  const key = `${slot.guideId}-${slot.rawIndex}`;
+                  const key = `${slot.setId}-${slot.slotId}`;
                   const disabled = full || isJoined || expired || hasConflict || joining === key;
                   const pct = slot.maxSpots > 0 ? (slot.bookedCount / slot.maxSpots) * 100 : 0;
 
@@ -803,7 +787,7 @@ const TourPage: React.FC = () => {
                         size="small"
                         fill={isJoined ? 'outline' : 'solid'}
                         disabled={disabled}
-                        onClick={() => handleJoin(slot.guideId, slot.rawIndex, activeType.id, activeType.name)}
+                        onClick={() => handleJoin(slot.setId || '', slot.slotId || '', activeType.id, activeType.name)}
                       >
                         {buttonContent}
                       </IonButton>
@@ -835,14 +819,15 @@ const TourPage: React.FC = () => {
                           const available = slot.maxSpots - slot.bookedCount;
                           const full = available <= 0;
                           const isJoined = slot.joinedUserIds.includes(user?.uid || '');
-                          const conflict = checkTourBookingConflict(joinedSessions, {
+                          const activeSessionsUpcoming = joinedSessions.filter(s => s.status !== 'Cancelled');
+                          const conflict = checkTourBookingConflict(activeSessionsUpcoming, {
                             tourTypeId: activeType.id,
                             date: group.date,
                             startTime: slot.startTime,
                             endTime: slot.endTime,
                           }, user?.uid);
                           const hasConflict = conflict.hasConflict && !isJoined;
-                          const key = `${slot.guideId}-${slot.rawIndex}`;
+                          const key = `${slot.setId}-${slot.slotId}`;
                           const disabled = full || isJoined || hasConflict || joining === key;
 
                           let statusText = `${available} spot${available !== 1 ? 's' : ''} left`;
@@ -904,7 +889,7 @@ const TourPage: React.FC = () => {
                                 size="small"
                                 fill={isJoined ? 'outline' : 'solid'}
                                 disabled={disabled}
-                                onClick={() => handleJoin(slot.guideId, slot.rawIndex, activeType.id, activeType.name)}
+                                onClick={() => handleJoin(slot.setId || '', slot.slotId || '', activeType.id, activeType.name)}
                               >
                                 {buttonContent}
                               </IonButton>

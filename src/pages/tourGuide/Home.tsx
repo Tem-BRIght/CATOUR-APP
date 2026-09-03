@@ -20,7 +20,6 @@ import {
 import { doc, getDoc, collection, query, where, onSnapshot } from 'firebase/firestore';
 import { firestore } from '../../firebase';
 import { useAuth } from '../../context/AuthContext';
-import { shouldShowTouristList } from './touristListAccess';
 import './Home.css';
 
 const Home: React.FC = () => {
@@ -100,21 +99,20 @@ const Home: React.FC = () => {
           return;
         }
 
-        const activeCheckedInDoc = snap.docs.find((doc) => {
+        const activeSessionDoc = snap.docs.find((doc) => (doc.data() as any).status === 'active');
+        const pendingJoinedDoc = snap.docs.find((doc) => {
           const data = doc.data() as any;
-          return shouldShowTouristList({
-            status: data.status,
-            checkedInUids: Array.isArray(data.checkedInUids) ? data.checkedInUids : [],
-          });
+          return data.status === 'pending' && Array.isArray(data.tourists) && data.tourists.length > 0;
         });
 
-        if (!activeCheckedInDoc) {
+        const selectedDoc = activeSessionDoc || pendingJoinedDoc;
+        if (!selectedDoc) {
           setShowTouristList(false);
           setActiveSessionId(null);
           return;
         }
 
-        setActiveSessionId(activeCheckedInDoc.id);
+        setActiveSessionId(selectedDoc.id);
         setShowTouristList(true);
       },
       (err) => {
@@ -144,7 +142,7 @@ const Home: React.FC = () => {
           <div className="welcome-section">
             <h2>CATOUR</h2>
             <h1>TOURGUIDE</h1>
-            <p style={{ color: 'rgba(255,255,255,0.8)', marginTop: '0.5rem', fontSize: '1rem' }}>
+            <p className="welcome-subtitle">
             </p>
           </div>
         </div>

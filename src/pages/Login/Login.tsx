@@ -46,14 +46,12 @@ const resolveHomeRoute = async (uid: string): Promise<RouteResult> => {
     let role: string | undefined;
     let mustChangePassword = false;
     let status = 'active';
-    let isFullyRegistered = true;
 
     if (userSnap.exists()) {
       const data = userSnap.data();
       role = data?.role;
       mustChangePassword = data?.mustChangePassword === true;
       status = data?.status || 'active';
-      isFullyRegistered = data?.isFullyRegistered !== false;
     }
 
     if (!role) {
@@ -62,7 +60,6 @@ const resolveHomeRoute = async (uid: string): Promise<RouteResult> => {
         role = 'tourguide';
         status = guideSnap.data()?.status || 'active';
         mustChangePassword = guideSnap.data()?.mustChangePassword === true;
-        isFullyRegistered = guideSnap.data()?.isFullyRegistered !== false;
       }
     }
 
@@ -82,10 +79,7 @@ const resolveHomeRoute = async (uid: string): Promise<RouteResult> => {
       return { ok: true, path: '/tourguide/home' };
     }
 
-    if (!userSnap.exists() || !isFullyRegistered) {
-      return { ok: true, path: '/googleUser' };
-    }
-
+    // 4. Default to tourist home
     return { ok: true, path: '/home' };
   } catch (error) {
     console.warn('[Login] Unable to resolve role for post-login routing', error);
@@ -101,7 +95,7 @@ const resolveHomeRoute = async (uid: string): Promise<RouteResult> => {
 
 const Login: React.FC = () => {
   const history = useHistory();
-  const { currentUser, isAuthenticated, authLoading } = useAuth();
+  const { currentUser, isAuthenticated, authLoading, role, mustChangePassword } = useAuth();
   const { updateSignupData } = useSignup();
   const navigationInProgressRef = useRef(false);
   const googleSignInInProgressRef = useRef(false);
@@ -148,6 +142,16 @@ const Login: React.FC = () => {
   const handlePostAuth = async (uid: string) => {
     if (navigationInProgressRef.current) return;
     navigationInProgressRef.current = true;
+
+    // Firebase Auth can restore a locally persisted session while Firestore is
+    // unreachable. Reuse the role already resolved by AuthContext in that case.
+    if (typeof navigator !== 'undefined' && navigator.onLine === false && role) {
+      history.replace(role === 'tourguide'
+        ? (mustChangePassword ? '/tourguide/change-password' : '/tourguide/home')
+        : '/home');
+      return;
+    }
+
     const result = await resolveHomeRoute(uid);
     if (!result.ok) {
       showError(result.header, result.message);
@@ -225,7 +229,9 @@ const Login: React.FC = () => {
 
     setShowLoading(true);
     try {
-      const { user } = await signInWithEmailAndPassword(auth, email.trim(), password);
+      // Normalize email to lowercase for consistent lookup
+      const normalizedEmail = email.trim().toLowerCase();
+      const { user } = await signInWithEmailAndPassword(auth, normalizedEmail, password);
       setLoginAttempts(0);
       setLoginCountdown(0);
       await handlePostAuth(user.uid);

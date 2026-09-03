@@ -14,6 +14,7 @@ type OtherSelectProps = {
   options: string[];
   value: string;
   otherValue: string;
+  placeholder?: string;
   onChange: (value: string) => void;
   onOtherChange: (value: string) => void;
 };
@@ -23,6 +24,7 @@ const OtherSelect: React.FC<OtherSelectProps> = ({
   options,
   value,
   otherValue,
+  placeholder,
   onChange,
   onOtherChange,
 }) => {
@@ -71,7 +73,7 @@ const OtherSelect: React.FC<OtherSelectProps> = ({
             />
             <IonLabel>Other</IonLabel>
             <IonInput
-              placeholder="Type here"
+              placeholder={placeholder ?? 'Type here'}
               value={otherValue}
               onIonChange={(event) => {
                 const otherOption = label === 'Nationality' ? 'other' : 'Other';

@@ -3,7 +3,7 @@ import {
   IonModal, IonHeader, IonToolbar, IonTitle, IonButtons,
   IonButton, IonContent, IonIcon,
 } from '@ionic/react';
-import { arrowBack, chevronDown, chevronUp, locationOutline, timeOutline } from 'ionicons/icons';
+import { arrowBackOutline, chevronDown, chevronDownOutline, chevronUp, locationOutline, timeOutline } from 'ionicons/icons';
 import {
   collection, doc, runTransaction, serverTimestamp, deleteDoc, updateDoc,
 } from 'firebase/firestore';
@@ -385,7 +385,7 @@ const WriteReviewModal: React.FC<Props> = ({
         <IonToolbar className="wrm-toolbar">
           <IonButtons slot="start">
             <IonButton className="dd-icon-btn" onClick={handleDismiss}>
-              <IonIcon icon={arrowBack} />
+              <IonIcon icon={arrowBackOutline} />
             </IonButton>
           </IonButtons>
           <IonTitle className="wrm-modal-title">

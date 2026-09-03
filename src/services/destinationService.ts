@@ -86,7 +86,13 @@ function normalise(id: string, data: DocumentData): Destination {
 }
 
 function fromSnapshot(snap: QuerySnapshot<DocumentData>): Destination[] {
-  return snap.docs.map(d => normalise(d.id, d.data()));
+  return snap.docs
+    .map(d => normalise(d.id, d.data()))
+    .filter(destination => (destination as any).status?.toLowerCase() !== 'draft');
+}
+
+function visibleDestination(destination: Destination): boolean {
+  return (destination as any).status?.toLowerCase() !== 'draft';
 }
 
 // ── Offline cache (localStorage) ──────────────────────────────────────────
@@ -109,10 +115,47 @@ interface CacheEnvelope<T> {
 }
 
 function writeCache<T>(key: string, data: T): void {
+  const envelope: CacheEnvelope<T> = { data, cachedAt: Date.now() };
+
   try {
-    const envelope: CacheEnvelope<T> = { data, cachedAt: Date.now() };
     localStorage.setItem(key, JSON.stringify(envelope));
   } catch (err) {
+    const isQuotaError = err instanceof DOMException && (
+      err.name === 'QuotaExceededError' || err.code === 22 || err.code === 1014
+    );
+
+    if (isQuotaError) {
+      try {
+        const cacheKeys = [] as string[];
+        for (let i = 0; i < localStorage.length; i += 1) {
+          const candidate = localStorage.key(i);
+          if (candidate && (candidate === CACHE_KEY_ALL || candidate.startsWith(CACHE_KEY_BY_ID_PREFIX))) {
+            cacheKeys.push(candidate);
+          }
+        }
+        cacheKeys.sort((a, b) => {
+          const aValue = localStorage.getItem(a);
+          const bValue = localStorage.getItem(b);
+          try {
+            const aTime = aValue ? JSON.parse(aValue).cachedAt ?? 0 : 0;
+            const bTime = bValue ? JSON.parse(bValue).cachedAt ?? 0 : 0;
+            return aTime - bTime;
+          } catch {
+            return 0;
+          }
+        });
+
+        for (let i = 0; i < Math.min(3, cacheKeys.length); i += 1) {
+          localStorage.removeItem(cacheKeys[i]);
+        }
+
+        localStorage.setItem(key, JSON.stringify(envelope));
+        return;
+      } catch {
+        // Fall through to warning-only behavior if cleanup still fails.
+      }
+    }
+
     console.warn('[destinationService] cache write failed (non-fatal):', err);
   }
 }
@@ -141,11 +184,13 @@ function cacheDestinationsList(destinations: Destination[]): void {
 }
 
 function getCachedDestinationsList(): { data: Destination[]; isStale: boolean } | null {
-  return readCache<Destination[]>(CACHE_KEY_ALL);
+  const cached = readCache<Destination[]>(CACHE_KEY_ALL);
+  return cached ? { ...cached, data: cached.data.filter(visibleDestination) } : null;
 }
 
 function getCachedDestinationById(id: string): { data: Destination; isStale: boolean } | null {
-  return readCache<Destination>(`${CACHE_KEY_BY_ID_PREFIX}${id}`);
+  const cached = readCache<Destination>(`${CACHE_KEY_BY_ID_PREFIX}${id}`);
+  return cached && visibleDestination(cached.data) ? cached : null;
 }
 
 /**
@@ -183,6 +228,7 @@ export const fetchDestinationById = async (id: string): Promise<Destination | nu
     const snap = await getDoc(doc(firestore, COLLECTION, id));
     if (!snap.exists()) return null;
     const destination = normalise(snap.id, snap.data());
+    if (!visibleDestination(destination)) return null;
     writeCache(`${CACHE_KEY_BY_ID_PREFIX}${id}`, destination); // cache on success
     return destination;
   } catch (err) {
@@ -285,34 +331,126 @@ export const fetchPopularDestinations = async (): Promise<Destination[]> => {
 export function subscribeRecommendedDestinations(
   onChange: (destinations: Destination[]) => void,
 ): Unsubscribe {
-  const cached = getCachedDestinationsList();
-  if (cached) onChange(cached.data);
-  const unsub = onSnapshot(query(col(), limit(100)), (snap) => {
-    const data = fromSnapshot(snap).filter((item) => (item as any).status !== 'draft')
-      .sort((a, b) => Number(b.recommended) - Number(a.recommended) || (b.rating || 0) - (a.rating || 0));
-    cacheDestinationsList(data);
-    onChange(data);
-  }, (error) => {
-    console.warn('[destinationService] recommended subscription failed:', error);
-    if (cached) onChange(cached.data);
-  });
+  // Try recommended=true first
+  let q = query(col(), where('recommended', '==', true), orderBy('rating', 'desc'), limit(20));
+
+  const unsub = onSnapshot(
+    q,
+    (snap) => {
+      if (!snap.empty) {
+        const data = fromSnapshot(snap).filter(d => (d as any).status !== 'draft');
+        cacheDestinationsList(data); // cache every live update
+        onChange(data);
+        return;
+      }
+      // No recommended docs — fall back to published
+      const fallbackUnsub = onSnapshot(
+        query(col(), where('status', '==', 'published'), orderBy('createdAt', 'desc'), limit(20)),
+        (pubSnap) => {
+          if (!pubSnap.empty) {
+            const data = fromSnapshot(pubSnap);
+            cacheDestinationsList(data);
+            onChange(data);
+          } else {
+            // Last resort: all docs by rating
+            onSnapshot(
+              query(col(), orderBy('rating', 'desc'), limit(10)),
+              (rSnap) => {
+                const data = fromSnapshot(rSnap).filter(d => (d as any).status !== 'draft');
+                cacheDestinationsList(data);
+                onChange(data);
+              },
+              (err) => console.error('[destinationService] subscribeRecommended rating fallback:', err),
+            );
+          }
+        },
+        (err) => console.error('[destinationService] subscribeRecommended published fallback:', err),
+      );
+      // Note: inner fallback unsubscribes are not exposed — they live as long as
+      // the outer listener, which is acceptable for this use-case.
+      void fallbackUnsub;
+    },
+    (err) => {
+      console.warn('[destinationService] subscribeRecommended onSnapshot error:', err?.message);
+      // NEW — offline: serve cache immediately instead of an empty list,
+      // then still attempt the unordered fallback in case connectivity
+      // returns mid-session.
+      const cached = getCachedDestinationsList();
+      if (cached) onChange(cached.data);
+      onSnapshot(
+        query(col(), limit(20)),
+        (snap) => {
+          const data = fromSnapshot(snap).filter(d => (d as any).status !== 'draft');
+          cacheDestinationsList(data);
+          onChange(data);
+        },
+        (e) => console.error('[destinationService] subscribeRecommended unordered fallback:', e),
+      );
+    },
+  );
 
   return unsub;
 }
 
+/**
+ * subscribePopularDestinations
+ * Streams destinations that can be ranked as popular in real-time.
+ * Home ranks these candidates by visits first, then rating.
+ * Returns an unsubscribe function — call in useEffect cleanup.
+ */
 export function subscribePopularDestinations(
   onChange: (destinations: Destination[]) => void,
 ): Unsubscribe {
-  const cached = getCachedDestinationsList();
-  if (cached) onChange(cached.data);
-  const unsub = onSnapshot(query(col(), limit(100)), (snap) => {
-    const data = fromSnapshot(snap).filter((item) => (item as any).status !== 'draft');
-    cacheDestinationsList(data);
-    onChange(data);
-  }, (error) => {
-    console.warn('[destinationService] popular subscription failed:', error);
-    if (cached) onChange(cached.data);
-  });
+  const unsub = onSnapshot(
+    // Load enough candidates for Home to rank the actual top five. Limiting
+    // this query to featured destinations hides all non-featured places when
+    // only a few destinations have featured=true.
+    query(col(), limit(50)),
+    (snap) => {
+      if (!snap.empty) {
+        const data = fromSnapshot(snap);
+        cacheDestinationsList(data);
+        onChange(data);
+        return;
+      }
+      // Fall back to most-reviewed
+      onSnapshot(
+        query(col(), orderBy('reviewCount', 'desc'), limit(20)),
+        (snap2) => {
+          if (!snap2.empty) {
+            const data = fromSnapshot(snap2);
+            cacheDestinationsList(data);
+            onChange(data);
+          } else {
+            onSnapshot(
+              query(col(), orderBy('rating', 'desc'), limit(20)),
+              (snap3) => {
+                const data = fromSnapshot(snap3);
+                cacheDestinationsList(data);
+                onChange(data);
+              },
+              (err) => console.error('[destinationService] subscribePopular rating fallback:', err),
+            );
+          }
+        },
+        (err) => console.error('[destinationService] subscribePopular reviewCount fallback:', err),
+      );
+    },
+    (err) => {
+      console.warn('[destinationService] subscribePopular onSnapshot error:', err?.message);
+      const cached = getCachedDestinationsList();
+      if (cached) onChange(cached.data);
+      onSnapshot(
+        query(col(), limit(20)),
+        (snap) => {
+          const data = fromSnapshot(snap);
+          cacheDestinationsList(data);
+          onChange(data);
+        },
+        (e) => console.error('[destinationService] subscribePopular unordered fallback:', e),
+      );
+    },
+  );
 
   return unsub;
 }
@@ -339,7 +477,46 @@ export function subscribeDestinationById(
       console.error('[destinationService] subscribeDestinationById error:', err);
       // NEW — offline fallback for DestinationDetail
       const cached = getCachedDestinationById(id);
-      onChange(cached ? cached.data : null);
-    },
+      onChange(cached ? cached.data : null);    },
   );
+}
+
+// ── Offline search ──────────────────────────────────────────────────────────
+
+/**
+ * searchCachedDestinations
+ * Searches through the localStorage cache of destinations.
+ * Returns results matching the query against name, address, and category.
+ * Useful when offline — falls back to cache instead of querying Firestore.
+ *
+ * @param query - Search string to filter destinations
+ * @returns Matching destinations and whether the data is stale
+ */
+export function searchCachedDestinations(searchQuery: string): {
+  results: Destination[];
+  isStale: boolean;
+} {
+  const cached = getCachedDestinationsList();
+  if (!cached) return { results: [], isStale: false };
+
+  const q = searchQuery.trim().toLowerCase();
+  if (!q) return { results: cached.data, isStale: cached.isStale };
+
+  const filtered = cached.data.filter((d) => {
+    const name = (d.title || d.name || '').toLowerCase();
+    const address = (d.address || '').toLowerCase();
+    const category = (d.category || '').toLowerCase();
+    return name.includes(q) || address.includes(q) || category.includes(q);
+  });
+
+  return { results: filtered, isStale: cached.isStale };
+}
+
+/**
+ * hasCachedDestinations
+ * Quick check whether there are any cached destinations available.
+ */
+export function hasCachedDestinations(): boolean {
+  const cached = getCachedDestinationsList();
+  return cached !== null && cached.data.length > 0;
 }

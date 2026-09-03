@@ -20,7 +20,7 @@ import {
   callOutline,
   mailOutline,
   locationOutline,
-  chatbubbleEllipsesOutline,
+  chatbubblesOutline,
   logoFacebook,
   logoInstagram,
   timeOutline,
@@ -193,7 +193,7 @@ const ContactSupport: React.FC = () => {
         {/* Direct contact channels */}
         <IonList inset>
           <IonItem lines="none">
-            <IonIcon icon={chatbubbleEllipsesOutline} slot="start" />
+            <IonIcon icon={chatbubblesOutline} slot="start" />
             <IonLabel><strong>Direct Contact</strong></IonLabel>
           </IonItem>
 
@@ -268,7 +268,7 @@ const ContactSupport: React.FC = () => {
         {/* Social media */}
         <IonList inset>
           <IonItem lines="none">
-            <IonIcon icon={chatbubbleEllipsesOutline} slot="start" />
+            <IonIcon icon={chatbubblesOutline} slot="start" />
             <IonLabel><strong>Social Media</strong></IonLabel>
           </IonItem>
 
@@ -296,7 +296,7 @@ const ContactSupport: React.FC = () => {
         <IonList inset>
           <IonItem lines="none">
             <IonIcon icon={sendOutline} slot="start" />
-            <IonLabel><strong>{ticketId ? 'Back to Virtual Conversation' : 'Send a Message'}</strong></IonLabel>
+            <IonLabel><strong>{ticketId ? 'Send a Message' : 'Send a Message'}</strong></IonLabel>
           </IonItem>
         </IonList>
 
@@ -308,7 +308,7 @@ const ContactSupport: React.FC = () => {
               className="contact-send-btn"
               onClick={() => history.push(`/support-chat/${ticketId}`)}
             >
-              <IonIcon icon={chatbubbleEllipsesOutline} slot="start" />
+              <IonIcon icon={chatbubblesOutline} slot="start" />
               Back to Virtual Conversation
             </IonButton>
           </div>

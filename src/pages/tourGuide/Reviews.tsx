@@ -93,6 +93,7 @@ const Reviews: React.FC = () => {
           if (sessionId && s.id !== sessionId) return;
           if (s.status !== 'ended') return; // only ended tours are eligible for feedback
           (s.tourists || []).forEach((t) => {
+            if (!t.uid) return;
             if (touristId && t.uid !== touristId) return;
             const key = `${s.id}_${t.uid}`;
             if (!reviewedKeys.has(key)) {
@@ -260,9 +261,6 @@ const Reviews: React.FC = () => {
                       <div className="reviews-card-stars">
                         {renderStars(review.rating || 0, review.id)}
                       </div>
-                      <p className="reviews-card-author">
-                        {review.touristName || 'Tourist'}
-                      </p>
                       <p className="reviews-card-comment">
                         {review.comment ? `"${review.comment}"` : 'No comment provided.'}
                       </p>

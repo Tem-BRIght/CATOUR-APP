@@ -91,6 +91,12 @@ ion-content.home-content {
   text-shadow: 0 2px 12px rgba(0, 0, 0, 0.15);
 }
 
+.welcome-subtitle {
+  color: rgba(255, 255, 255, 0.8);
+  margin-top: 0.5rem;
+  font-size: 1rem;
+}
+
 /* ── Quick Actions ──
    Pulled up to slightly overlap the hero's ::after rounded cutout.
    Because this element has its own solid background + matching border-radius,

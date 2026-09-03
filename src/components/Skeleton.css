@@ -1,0 +1,153 @@
+/* ═══════════════════════════════════════════════════════════════
+   SKELETON LOADING COMPONENTS
+   ═══════════════════════════════════════════════════════════════ */
+
+/* ── Shimmer animation ── */
+@keyframes shimmer {
+  0% { background-position: -400px 0; }
+  100% { background-position: 400px 0; }
+}
+
+/* ── Base skeleton block ── */
+.skeleton-block,
+.skeleton-text,
+.skeleton-circle {
+  background: linear-gradient(
+    90deg,
+    #f0f0f0 25%,
+    #e0e0e0 50%,
+    #f0f0f0 75%
+  );
+  background-size: 800px 100%;
+  animation: shimmer 1.5s ease-in-out infinite;
+}
+
+/* Dark mode skeleton */
+html.dark .skeleton-block,
+html.dark .skeleton-text,
+html.dark .skeleton-circle,
+html[data-theme="dark"] .skeleton-block,
+html[data-theme="dark"] .skeleton-text,
+html[data-theme="dark"] .skeleton-circle {
+  background: linear-gradient(
+    90deg,
+    #1c2f47 25%,
+    #2a4060 50%,
+    #1c2f47 75%
+  );
+  background-size: 800px 100%;
+}
+
+/* ── Skeleton block ── */
+.skeleton-block {
+  display: block;
+}
+
+/* ── Skeleton circle ── */
+.skeleton-circle {
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+/* ── Skeleton text ── */
+.skeleton-text {
+  border-radius: 4px;
+  margin-bottom: 8px;
+}
+
+/* ── Skeleton text group ── */
+.skeleton-text-group {
+  display: flex;
+  flex-direction: column;
+}
+
+/* ── Skeleton card (vertical) ── */
+.skeleton-card {
+  min-width: 200px;
+  border-radius: 16px;
+  overflow: hidden;
+  background: var(--catour-surface, #fff);
+  box-shadow: 0 4px 20px rgba(15, 23, 42, 0.08);
+  flex-shrink: 0;
+}
+
+.skeleton-card .skeleton-card-image {
+  width: 100%;
+  border-radius: 0;
+}
+
+.skeleton-card .skeleton-card-body {
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.skeleton-card-meta {
+  display: flex;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+/* ── Skeleton card horizontal ── */
+.skeleton-card-horizontal {
+  min-width: 200px;
+  height: 265px;
+  border-radius: 16px;
+  overflow: hidden;
+  background: var(--catour-surface, #fff);
+  box-shadow: 0 4px 20px rgba(15, 23, 42, 0.08);
+  flex-shrink: 0;
+}
+
+.skeleton-card-horizontal .skeleton-card-image {
+  width: 100%;
+}
+
+.skeleton-card-horizontal .skeleton-card-body {
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* ── Home page skeleton ── */
+.skeleton-home {
+  padding: 20px 0;
+}
+
+.skeleton-section {
+  padding: 0 16px;
+  margin-bottom: 24px;
+}
+
+.skeleton-section-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 14px;
+}
+
+.skeleton-horizontal-scroll {
+  display: flex;
+  gap: 15px;
+  overflow-x: hidden;
+  padding: 12px 0;
+}
+
+.skeleton-popular-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 16px;
+}
+
+@media (max-width: 480px) {
+  .skeleton-card-horizontal {
+    min-width: 160px;
+    height: 220px;
+  }
+
+  .skeleton-popular-grid {
+    grid-template-columns: 1fr;
+  }
+}

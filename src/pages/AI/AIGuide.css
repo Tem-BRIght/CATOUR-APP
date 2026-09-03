@@ -850,6 +850,7 @@ ion-toggle {
   --background-checked:        var(--brand);
   --handle-background:         #ffffff;
   --handle-background-checked: #ffffff;
+  touch-action: none;
 }
 ion-select {
   --placeholder-color: var(--text-secondary);
@@ -956,18 +957,14 @@ ion-select {
 }
 
 .ai-route-map-overlay.maximized {
-  top: 52px;
-  left: 12px;
-  right: auto;
-  bottom: auto;
-  width: min(100vw - 24px, 980px);
-  height: min(90vh - 24px, 760px);
-  border-radius: 18px;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  width: 100vw;
+  height: 100vh;
+  border-radius: 0;
   z-index: 2000;
-}
-
-ion-header.route-map-title-hidden {
-  display: none;
 }
 
 .ai-route-map-overlay.maximized .ai-route-top-bar {
@@ -981,15 +978,12 @@ ion-header.route-map-title-hidden {
   align-items: center;
   justify-content: center;
   gap: 8px;
-  border: 0;
   background: linear-gradient(135deg, #ffffff 0%, #eaf3ff 100%);
   color: #0f172a;
   font-size: 13px;
   font-weight: 700;
   cursor: grab;
   user-select: none;
-  text-transform: none;
-  padding: 0;
 }
 
 .ai-route-map-mini-pill:active {
@@ -998,6 +992,25 @@ ion-header.route-map-title-hidden {
 
 .ai-route-map-mini-pill ion-icon {
   font-size: 16px;
+}
+
+.ai-route-map-minimize {
+  position: absolute;
+  top: 8px;
+  right: 88px;
+  z-index: 1001;
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: 50%;
+  background: #fff;
+  color: #1f2937;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 18px;
+  cursor: pointer;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18);
 }
 
 .ai-route-map-maximize {
@@ -1022,7 +1035,7 @@ ion-header.route-map-title-hidden {
 .ai-route-map-close {
   position: absolute;
   top: 8px;
-  right: 88px;
+  right: 8px;
   z-index: 1001;
   width: 32px;
   height: 32px;
@@ -1041,7 +1054,7 @@ ion-header.route-map-title-hidden {
 .ai-route-map-frame {
   display: block;
   width: 100%;
-  height: 100%;
+  height: 50%;
   border: 0;
   touch-action: none;
 }
@@ -1054,7 +1067,7 @@ ion-header.route-map-title-hidden {
 
 .ai-route-top-bar {
   position: absolute;
-  top: 10px;
+  top: 300px;
   left: 10px;
   right: 120px;
   z-index: 1001;
@@ -1261,7 +1274,8 @@ ion-header.route-map-title-hidden {
 
 .ai-route-card-actions {
   display: flex;
-  gap: 6px;
+  align-items: center;
+  gap: 8px;
   margin-top: 2px;
 }
 
@@ -1271,9 +1285,9 @@ ion-header.route-map-title-hidden {
   align-items: center;
   justify-content: center;
   gap: 4px;
-  padding: 7px 10px;
+  padding: 8px 10px;
   border-radius: 9px;
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 700;
   border: none;
   cursor: pointer;
@@ -1289,16 +1303,101 @@ ion-header.route-map-title-hidden {
   background: var(--brand-dark);
 }
 
-.ai-route-btn.secondary {
-  background: #f1f5f9;
-  color: var(--brand);
+/* De-emphasized "open in outside maps app" affordance. Deliberately NOT
+   styled as a second call-to-action: small, icon-only, neutral colors, no
+   provider name or logo — it reads as a minor escape hatch next to the
+   primary "View Details" button rather than a competing/promoted action. */
+.ai-route-btn-ghost {
+  flex: 0 0 auto;
+  width: 34px;
+  height: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9px;
   border: 1px solid #e2e8f0;
+  background: transparent;
+  color: #94a3b8;
+  font-size: 15px;
+  cursor: pointer;
+  transition: all 0.15s ease;
 }
 
-.ai-route-btn.secondary:active {
-  background: #e2e8f0;
+.ai-route-btn-ghost:active {
+  background: #f1f5f9;
+  color: var(--brand);
+  border-color: var(--brand);
+}
+
+.ai-route-btn-ghost ion-icon {
+  font-size: 16px;
 }
 
 .ai-route-btn ion-icon {
   font-size: 13px;
+}
+
+/* ─── Custom route markers (replace default pin + text label) ─── */
+.ai-route-user-marker {
+  position: relative;
+  width: 26px;
+  height: 26px;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+.ai-route-user-marker-pulse {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 26px;
+  height: 26px;
+  margin: -13px 0 0 -13px;
+  border-radius: 50%;
+  background: rgba(21, 85, 173, 0.35);
+  animation: ai-route-pulse 1.8s ease-out infinite;
+}
+
+.ai-route-user-marker-ring {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 26px;
+  height: 26px;
+  margin: -13px 0 0 -13px;
+  border-radius: 50%;
+  border: 2px solid rgba(21, 85, 173, 0.25);
+}
+
+.ai-route-user-marker-dot {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 14px;
+  height: 14px;
+  margin: -7px 0 0 -7px;
+  border-radius: 50%;
+  background: #1555ad;
+  border: 2.5px solid #ffffff;
+  box-shadow: 0 1px 5px rgba(15, 23, 42, 0.45);
+}
+
+.ai-route-user-marker-label {
+  position: absolute;
+  top: -22px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: rgba(15, 23, 42, 0.82);
+  color: #fff;
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+@keyframes ai-route-pulse {
+  0% { transform: scale(0.5); opacity: 0.9; }
+  70% { transform: scale(2.6); opacity: 0; }
+  100% { transform: scale(2.6); opacity: 0; }
 }
