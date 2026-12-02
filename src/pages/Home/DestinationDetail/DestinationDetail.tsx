@@ -15,18 +15,21 @@ import {
 
 
 import {
-  LoadScript,
   GoogleMap,
   MarkerF,
   DirectionsRenderer,
+  OverlayViewF,
+  useJsApiLoader,
 } from '@react-google-maps/api';
-import { firestore } from '../../../firebase';
+import { firestore, functions } from '../../../firebase';
+import { httpsCallable } from 'firebase/functions';
 import { Destination, InfoBlock } from '../../../types';
-import { fetchDestinationById, fetchDestinations } from '../../../services/destinationService';
+import { fetchDestinations, subscribeDestinationById } from '../../../services/destinationService';
 import { toggleFavorite, getFavoriteIds } from '../../../services/favoritesService';
 import { generateDestinationItinerary, ItineraryDay } from '../../../services/aiService';
 import { getTourTypesWithSchedules, TourTypeWithSchedules } from '../../../services/tourScheduleService';
 import { useAuth } from '../../../context/AuthContext';
+import { usePermissions } from '../../../context/PermissionsContext';
 import { getUserProfile } from '../../../services/userProfileService';
 import { notifyReviewReply } from '../../../services/notificationsService';
 import { useUserLocation } from '../../../services/useUserLocation';
@@ -36,6 +39,28 @@ import './DestinationDetail.css';
 import WriteReviewModal from './writeReview/WriteReviewModal';
 import { Share } from '@capacitor/share';
 import { buildDirectionsRequest, resolveDestinationCoordinates } from '../../../utils/directions';
+
+const DESTINATION_PIN_SVG = `
+<svg width="40" height="50" viewBox="0 0 40 50" xmlns="http://www.w3.org/2000/svg">
+  <path d="M20 1C9.5 1 1 9.4 1 19.7 1 33.6 20 49 20 49s19-15.4 19-29.3C39 9.4 30.5 1 20 1z"
+        fill="#1555ad" stroke="#ffffff" stroke-width="2.5"/>
+  <circle cx="20" cy="19.5" r="9" fill="#ffffff"/>
+  <path d="M20 14.2c-2.8 0-5 2.2-5 5 0 3.7 5 9 5 9s5-5.3 5-9c0-2.8-2.2-5-5-5zm0 6.8a1.8 1.8 0 110-3.6 1.8 1.8 0 010 3.6z"
+        fill="#1555ad"/>
+</svg>`.trim();
+
+const DESTINATION_PIN_ICON = `data:image/svg+xml;charset=UTF-8,${encodeURIComponent(DESTINATION_PIN_SVG)}`;
+
+const CurrentLocationMarker: React.FC<{ position: { lat: number; lng: number } }> = ({ position }) => (
+  <OverlayViewF position={position} mapPaneName="overlayMouseTarget">
+    <div className="ai-route-user-marker" aria-label="Your current location">
+      <span className="ai-route-user-marker-pulse" aria-hidden="true" />
+      <span className="ai-route-user-marker-ring" aria-hidden="true" />
+      <span className="ai-route-user-marker-dot" aria-hidden="true" />
+      <span className="ai-route-user-marker-label">You</span>
+    </div>
+  </OverlayViewF>
+);
 
 interface NearbyAttraction { name: string; distance: string; icon?: string; }
 // Live review shape from Firestore subcollection
@@ -79,6 +104,31 @@ const ProseSection: React.FC<{ title: string; children: React.ReactNode }> = ({ 
   </div>
 );
 
+const normalizeDestinationData = (raw: any): Destination => {
+  const r = raw as any;
+  return {
+    ...r,
+    name: r.name || r.title || '',
+    title: r.title || r.name || '',
+    description: r.description || r.fullDescription || r.shortDescription || '',
+    desc: r.desc || r.shortDescription || '',
+    address: r.address || (typeof r.location === 'string' ? r.location : '') || '',
+    hours: r.hours || r.openingHours || '',
+    admission: r.admission || r.entranceFee || r.fee || r.price || '',
+    suitableFor: r.suitableFor || r.visitorTypes || (Array.isArray(r.goodFor) ? r.goodFor.join(', ') : '') || '',
+    parking: r.parking || '',
+    location: r.location?.lat
+      ? r.location
+      : r.locationCoords
+        ? { lat: r.locationCoords.lat, lng: r.locationCoords.lng }
+        : r.location || null,
+    status: r.tempStatus === 'Temporarily Closed' ? 'Temporarily Closed' : (r.status || ''),
+    closeReason: r.closeReason || '',
+    imageUrl: r.imageUrl || r.image || '',
+    image: r.image || r.imageUrl || '',
+  } as Destination;
+};
+
 const DestinationDetail: React.FC = () => {
   const history  = useHistory();
   const location = useLocation();
@@ -89,6 +139,8 @@ const DestinationDetail: React.FC = () => {
   const id   = routeId || qrId;
   const { user } = useAuth();
   const { coords, locationError: locationGpsError } = useUserLocation();
+  const { isGranted } = usePermissions();
+  const mapsEnabled = isGranted('maps');
 
   const [dest, setDest] = useState<Destination | null>((location.state as Destination) || null);
 
@@ -100,6 +152,7 @@ const DestinationDetail: React.FC = () => {
   const [itineraryData,   setItineraryData]   = useState<ItineraryDay[] | null>(null);
   const [generating,      setGenerating]      = useState(false);
   const [showMap,         setShowMap]         = useState(false);
+  const [mapUserPosition, setMapUserPosition] = useState<{ lat: number; lng: number } | null>(null);
   const [loadingLocation, setLoadingLocation] = useState(false);
   const [routeError,      setRouteError]      = useState('');
   const [navMode,         setNavMode]         = useState<'walking' | 'driving' | null>(null);
@@ -121,6 +174,35 @@ const DestinationDetail: React.FC = () => {
   // Lightbox for the currently selected photo source
   const [lightbox, setLightbox] = useState<{ photos: GalleryPhoto[]; index: number } | null>(null);
   const [watchId, setWatchId] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (!showMap || !mapsEnabled) {
+      if (!showMap) setMapUserPosition(null);
+      return;
+    }
+
+    if (coords?.latitude != null && coords?.longitude != null) {
+      setMapUserPosition({ lat: coords.latitude, lng: coords.longitude });
+      return;
+    }
+
+    let cancelled = false;
+    navigator.geolocation?.getCurrentPosition(
+      position => {
+        if (!cancelled) {
+          setMapUserPosition({ lat: position.coords.latitude, lng: position.coords.longitude });
+        }
+      },
+      () => {},
+      { enableHighAccuracy: false, maximumAge: 300_000, timeout: 5_000 },
+    );
+
+    return () => { cancelled = true; };
+  }, [coords?.latitude, coords?.longitude, mapsEnabled, showMap]);
+  const { isLoaded: mapsLoaded } = useJsApiLoader({
+    id: 'catour-google-maps-script',
+    googleMapsApiKey: import.meta.env.VITE_GOOGLE_MAPS_API_KEY,
+  });
 
   // ── Live reviews loaded from Firestore subcollection ─────────────────────
   const [liveReviews,     setLiveReviews]     = useState<Review[]>([]);
@@ -154,48 +236,26 @@ const DestinationDetail: React.FC = () => {
       .catch(() => {});
   }, [user?.uid]);
 
-  // ── Load destination if not in router state (also handles QR scan) ────────
+  // ── Load destination and keep it in sync with admin edits ───────────────
   useEffect(() => {
-    if (dest || !id) return;
+    if (!id) {
+      setDestLoading(false);
+      return;
+    }
+
     setDestLoading(true);
-    fetchDestinationById(id)
-      .then(raw => {
-        if (!raw) return;
-        const r = raw as any;
-        // Normalise admin field names → app field names
-        const normalised: any = {
-          ...r,
-          // name: admin uses 'title', app uses 'name'
-          name:        r.name        || r.title        || '',
-          // description: admin uses 'shortDescription'/'fullDescription'
-          description: r.description || r.fullDescription || r.shortDescription || '',
-          // address: admin stores as string 'location' field
-          address:     r.address     || (typeof r.location === 'string' ? r.location : '') || '',
-          // hours / admission
-          hours:       r.hours       || r.openingHours || '',
-          admission:   r.admission   || r.entranceFee  || r.fee || '',
-          // suitableFor: admin uses 'goodFor' array
-          suitableFor: r.suitableFor || r.visitorTypes ||
-                       (Array.isArray(r.goodFor) ? r.goodFor.join(', ') : '') || '',
-          parking:     r.parking     || '',
-          // location coords from admin locationCoords field
-          location:    r.location?.lat
-                         ? r.location
-                         : r.locationCoords
-                           ? { lat: r.locationCoords.lat, lng: r.locationCoords.lng }
-                           : r.location,
-          // status: admin uses tempStatus for temporary closure
-          status:      r.tempStatus === 'Temporarily Closed' ? 'Temporarily Closed' : (r.status || ''),
-          closeReason: r.closeReason || '',
-          // image
-          imageUrl:    r.imageUrl || r.image || '',
-          image:       r.image    || r.imageUrl || '',
-        };
-        setDest(normalised);
-      })
-      .catch(console.error)
-      .finally(() => setDestLoading(false));
-  }, [id, dest]);
+    const unsubscribe = subscribeDestinationById(id, (raw) => {
+      if (!raw) {
+        setDest((current) => current ?? null);
+        setDestLoading(false);
+        return;
+      }
+      setDest(normalizeDestinationData(raw));
+      setDestLoading(false);
+    });
+
+    return () => unsubscribe();
+  }, [id]);
 
   useEffect(() => {
     if (!dest?.id && !dest?.name) {
@@ -237,12 +297,12 @@ const DestinationDetail: React.FC = () => {
   }, [dest?.id, dest?.name]);
 
   // ── Load reviews from Firestore subcollection ────────────────────────────
-  const loadReviews = async (destId: string) => {
+  const loadReviews = (destId: string): (() => void) => {
     setReviewsLoading(true);
-    try {
-      const reviewsRef = collection(firestore, 'destinations', destId, 'reviews');
-      const q          = query(reviewsRef, orderBy('createdAt', 'desc'));
-      const snap       = await getDocs(q);
+    const reviewsRef = collection(firestore, 'destinations', destId, 'reviews');
+    const q = query(reviewsRef, orderBy('createdAt', 'desc'));
+    return onSnapshot(q, async (snap) => {
+      try {
 
       // Batch-fetch unique user profiles (skip duplicates & anon reviews)
       const uniqueUserIds = new Set<string>();
@@ -327,27 +387,33 @@ const DestinationDetail: React.FC = () => {
           allowVenueReply: data.allowVenueReply  ?? true,
         };
       });
-      setLiveReviews(loaded);
-    } catch (err) {
-      console.error('Failed to load reviews:', err);
-    } finally {
+        setLiveReviews(loaded);
+      } catch (err) {
+        console.error('Failed to load reviews:', err);
+      } finally {
+        setReviewsLoading(false);
+      }
+    }, (err) => {
+      console.error('Failed to listen for reviews:', err);
       setReviewsLoading(false);
-    }
+    });
   };
 
   useEffect(() => {
     const destId = id || dest?.id;
     if (!destId) return;
-    loadReviews(destId);
+    const unsubscribe = loadReviews(destId);
+    return () => unsubscribe();
   }, [id, dest?.id]);
 
   // ── Compute live rank from visits collection ──────────────────────────────
   useEffect(() => {
     const destName = (dest as any)?.title || (dest as any)?.name || '';
     if (!destName) return;
-    (async () => {
-      try {
-        const snap     = await getDocs(query(collection(firestore, 'visits'), orderBy('createdAt', 'desc'), limit(500)));
+    setLiveRank(null);
+    const unsubscribe = onSnapshot(
+      query(collection(firestore, 'visits'), orderBy('createdAt', 'desc'), limit(500)),
+      (snap) => {
         const countMap = new Map<string, number>();
         snap.forEach(d => {
           const name: string = (d.data() as any).destinationTop ?? '';
@@ -357,8 +423,11 @@ const DestinationDetail: React.FC = () => {
         const sorted = Array.from(countMap.entries()).sort((a, b) => b[1] - a[1]);
         const rank   = sorted.findIndex(([name]) => name === destName) + 1;
         if (rank > 0) setLiveRank(rank);
-      } catch (err) { console.error('[DestinationDetail] visits rank fetch:', err); }
-    })();
+      },
+      (error) => console.error('[DestinationDetail] visits rank listener:', error),
+    );
+
+    return () => unsubscribe();
   }, [dest]);
 
   // ── Load initial favorite state from RTDB ────────────────────────────────
@@ -424,6 +493,10 @@ const DestinationDetail: React.FC = () => {
     };
   }, [dest]);
 
+  const currentMapPosition = coords?.latitude != null && coords?.longitude != null
+    ? { lat: coords.latitude, lng: coords.longitude }
+    : mapUserPosition;
+
   const handleMapLoad = (map: google.maps.Map) => {
     mapInstanceRef.current = map;
   };
@@ -473,55 +546,59 @@ const DestinationDetail: React.FC = () => {
   };
 
   const routeFromCurrentLocation = useCallback((latitude: number, longitude: number, activeMode: 'walking' | 'driving') => {
-    if (!dest) return;    const destination = resolveDestinationCoordinates(dest);
+    if (!dest) return; const destination = resolveDestinationCoordinates(dest);
     if (!destination) {
       setRouteError('Destination location is unavailable right now.');
       return;
     }
 
-    if (!window.google?.maps?.DirectionsService) {
+    const googleMaps = (globalThis as typeof globalThis & {
+      google?: { maps?: typeof google.maps };
+    }).google?.maps;
+
+    if (!googleMaps?.DirectionsService) {
       setRouteError('Google Maps is still loading. Please try again.');
       return;
     }
 
     try {
-    const service = new google.maps.DirectionsService();
-    const request = buildDirectionsRequest({ latitude, longitude }, destination, activeMode);
+      const service = new googleMaps.DirectionsService();
+      const request = buildDirectionsRequest({ latitude, longitude }, destination, activeMode);
 
-    service.route(request, (result, status) => {
-      setLoadingLocation(false);
+      service.route(request, (result, status) => {
+        setLoadingLocation(false);
 
-      if (status === google.maps.DirectionsStatus.OK && result) {
-        const leg = result.routes?.[0]?.legs?.[0];
-        setRouteResult(result);
-        setRouteInfo({
-          distance: leg?.distance?.text ?? '—',
-          duration: leg?.duration?.text ?? '—',
-        });
-        setRouteActive(true);
-        setRouteError('');
+        if (status === googleMaps.DirectionsStatus.OK && result) {
+          const leg = result.routes?.[0]?.legs?.[0];
+          setRouteResult(result);
+          setRouteInfo({
+            distance: leg?.distance?.text ?? '—',
+            duration: leg?.duration?.text ?? '—',
+          });
+          setRouteActive(true);
+          setRouteError('');
 
-        if (mapInstanceRef.current) {
-          const bounds = new google.maps.LatLngBounds();
-          bounds.extend({ lat: latitude, lng: longitude });
-          bounds.extend(destination);
-          result.routes[0]?.overview_path?.forEach(point => bounds.extend(point));
+          if (mapInstanceRef.current) {
+            const bounds = new googleMaps.LatLngBounds();
+            bounds.extend({ lat: latitude, lng: longitude });
+            bounds.extend(destination);
+            result.routes[0]?.overview_path?.forEach(point => bounds.extend(point));
 
-          if (!bounds.isEmpty()) {
-            mapInstanceRef.current.fitBounds(bounds, {
-              top: 48,
-              bottom: 48,
-              left: 48,
-              right: 48,
-            });
+            if (!bounds.isEmpty()) {
+              mapInstanceRef.current.fitBounds(bounds, {
+                top: 48,
+                bottom: 48,
+                left: 48,
+                right: 48,
+              });
+            }
           }
+          return;
         }
-        return;
-      }
 
-      console.error('[DestinationDetail] Directions request failed:', status, result);
-      setRouteError('Could not load directions. Please try again.');
-    });
+        console.error('[DestinationDetail] Directions request failed:', status, result);
+        setRouteError('Could not load directions. Please try again.');
+      });
     } catch (err) {
       console.warn('[DestinationDetail] DirectionsService not available:', err);
       setLoadingLocation(false);
@@ -554,7 +631,7 @@ const DestinationDetail: React.FC = () => {
       return;
     }
 
-    const watchHandle = navigator.geolocation.watchPosition(
+    navigator.geolocation.getCurrentPosition(
       (position) => {
         routeFromCurrentLocation(position.coords.latitude, position.coords.longitude, activeMode);
       },
@@ -563,9 +640,8 @@ const DestinationDetail: React.FC = () => {
         setLoadingLocation(false);
         setRouteError('Location access denied or timeout. Please enable GPS and try again.');
       },
-      { enableHighAccuracy: true, timeout: 20000 }
+      { enableHighAccuracy: false, maximumAge: 300_000, timeout: 5_000 },
     );
-    setWatchId(watchHandle);
   };
 
   useEffect(() => {
@@ -702,35 +778,12 @@ const DestinationDetail: React.FC = () => {
 
     setDeletingReviewId(reviewId);
     try {
-      const { doc: fsDoc, deleteDoc: fsDeleteDoc, updateDoc: fsUpdateDoc } = await import('firebase/firestore');
       const destDocId = id || dest.id;
+      const deleteDestinationReview = httpsCallable(functions, 'deleteDestinationReview');
+      await deleteDestinationReview({ destinationId: destDocId, reviewId });
 
-      // 1. Delete the review document
-      await fsDeleteDoc(fsDoc(firestore, 'destinations', destDocId, 'reviews', reviewId));
-
-      // 2. Remove the pointer under users/{uid}/reviews/{destId}
-      await fsDeleteDoc(fsDoc(firestore, 'users', user.uid, 'reviews', destDocId)).catch(() => {});
-
-      // 3. Recalculate destination aggregate
       const deleted = liveReviews.find(r => r.id === reviewId);
-      if (deleted) {
-        const prevCount  = liveCount  ?? (Number(dest.reviews) || 0);
-        const prevRating = liveRating ?? (parseFloat(dest.rating as any) || 0);
-        const newCount   = Math.max(0, prevCount - 1);
-        const newRating  = newCount > 0
-          ? parseFloat(((prevRating * prevCount - deleted.rating) / newCount).toFixed(1))
-          : 0;
-
-        await fsUpdateDoc(fsDoc(firestore, 'destinations', destDocId), {
-          reviewCount: newCount,
-          rating:      newRating,
-        });
-
-        // Optimistic live state
-        setLiveCount(newCount);
-        setLiveRating(newRating);
-        setLiveReviews(prev => prev.filter(r => r.id !== reviewId));
-      }
+      if (deleted) setLiveReviews(prev => prev.filter(r => r.id !== reviewId));
 
       setToastMsg('Review deleted.');
     } catch (err) {
@@ -741,7 +794,18 @@ const DestinationDetail: React.FC = () => {
     }
   };
 
-  const handleBack = () => history.length > 1 ? history.goBack() : history.push('/home');
+  const handleBack = () => {
+    const returnTo = (location.state as (Destination & { returnTo?: string }) | null)?.returnTo;
+    if (returnTo) {
+      history.replace(returnTo);
+      return;
+    }
+    if (history.length > 1) {
+      history.goBack();
+      return;
+    }
+    history.push('/home');
+  };
 
   const handleShare = async () => {
     try {
@@ -1529,15 +1593,11 @@ const DestinationDetail: React.FC = () => {
           </IonContent>
         </IonModal>
 
-        <IonModal isOpen={showMap} onDidDismiss={() => { setShowMap(false); setRouteError(''); }}>
+        <IonModal isOpen={showMap} onDidDismiss={() => { setShowMap(false); setRouteError(''); setRouteResult(null); setRouteInfo(null); setRouteActive(false); }}>
           <IonHeader><IonToolbar><IonTitle>{destName} Location</IonTitle><IonButtons slot="end"><IonButton onClick={() => setShowMap(false)}>Close</IonButton></IonButtons></IonToolbar></IonHeader>
           <IonContent scrollY={false}>
             <div className="map-container">
-              <LoadScript
-                googleMapsApiKey={import.meta.env.VITE_GOOGLE_MAPS_API_KEY}
-                loadingElement={<div style={{ display: 'none' }} />}
-              >
-                {destCenter && (
+                {mapsLoaded && destCenter && (
                   <GoogleMap
                     mapContainerStyle={{ width: '100%', height: '100%' }}
                     center={destCenter}
@@ -1561,14 +1621,27 @@ const DestinationDetail: React.FC = () => {
                     <MarkerF
                       position={destCenter}
                       title={destName}
+                      icon={(() => {
+                        const googleMaps = (globalThis as typeof globalThis & {
+                          google?: { maps?: typeof google.maps };
+                        }).google?.maps;
+                        return googleMaps ? {
+                          url: DESTINATION_PIN_ICON,
+                          scaledSize: new googleMaps.Size(38, 48),
+                          anchor: new googleMaps.Point(19, 46),
+                        } : undefined;
+                      })()}
                     />
+                    {currentMapPosition && (
+                      <CurrentLocationMarker position={currentMapPosition} />
+                    )}
                     {routeResult && (
                       <DirectionsRenderer
                         directions={routeResult}
                         options={{
                           suppressMarkers: true,
                           polylineOptions: {
-                            strokeColor: modeColor(navMode || 'walking'),
+                            strokeColor: '#1555ad',
                             strokeWeight: 5,
                             strokeOpacity: 0.9,
                           },
@@ -1577,7 +1650,6 @@ const DestinationDetail: React.FC = () => {
                     )}
                   </GoogleMap>
                 )}
-              </LoadScript>
             </div>
           </IonContent>
           <IonFooter className="ion-no-border">

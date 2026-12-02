@@ -101,7 +101,7 @@ const PushNotificationsBootstrap: React.FC = () => {
     })();
 
     return () => { cancelled = true; };
-  }, [user?.uid]);
+  }, [user?.uid, isGranted]);
 
   // ── Foreground messages ────────────────────────────────────────────────
   // The service worker only fires for background/closed-tab pushes — while
@@ -124,7 +124,7 @@ const PushNotificationsBootstrap: React.FC = () => {
       });
     })();
     return () => { unsubscribe?.(); };
-  }, []);
+  }, [isGranted]);
 
   return null;
 };

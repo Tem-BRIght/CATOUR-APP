@@ -29,3 +29,10 @@ yarn-error.log*
 
 # Optional eslint cache
 .eslintcache
+
+# Local secrets and machine configuration
+.env
+.env.*
+!.env.example
+android/local.properties
+android/app/google-services.json

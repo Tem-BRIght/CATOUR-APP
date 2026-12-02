@@ -37,11 +37,10 @@ import { useAuth } from '../../context/AuthContext';
 import { subscribeSession, updateSessionStatus, markStopVisited, unmarkStopVisited } from '../../services/sessionService';
 import type { TourSession, Tourist } from '../../services/sessionService';
 import { getOrCreateChat, sendMessage, subscribeMessages, ChatMessage } from '../../services/chatService';
-import { collection, doc, getDoc, getDocs, documentId, orderBy, query, where, setDoc, serverTimestamp } from 'firebase/firestore';
+import { collection, doc, getDoc, getDocs, documentId, orderBy, query, where, onSnapshot, setDoc, serverTimestamp } from 'firebase/firestore';
 import { firestore } from '../../firebase';
 import TourStopsMap, { TourStop, LiveLatLng } from './TourStopsMap';
 import { useUserLocation } from '../../services/useUserLocation';
-import OfflineBanner from '../../components/OfflineBanner';
 import './TouristList.css';
 
 const resolveCoords = (dest: any): { lat: number; lng: number } | null => {
@@ -73,7 +72,7 @@ const TouristList: React.FC = () => {
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [chatText, setChatText] = useState('');
   const [sendingChat, setSendingChat] = useState(false);
-  const chatUnsubRef = useRef<(() => void) | null>(null);
+  const chatScrollRef = useRef<HTMLDivElement | null>(null);
   const liveCoordsRef = useRef<LiveLatLng | null>(null);
 
   const [session, setSession] = useState<TourSession | null>(null);
@@ -222,16 +221,15 @@ const TouristList: React.FC = () => {
       return;
     }
 
-    let cancelled = false;
-    getDocs(query(collection(firestore, 'feedback'), where('sessionId', '==', session.id)))
-      .then((snapshot) => {
-        if (!cancelled) {
-          setReviewedTouristIds(new Set(snapshot.docs.map((feedbackDoc) => String(feedbackDoc.data()['touristId'] || ''))));
-        }
-      })
-      .catch((error) => console.error('Failed to load feedback status:', error));
+    const unsubscribe = onSnapshot(
+      query(collection(firestore, 'feedback'), where('sessionId', '==', session.id)),
+      (snapshot) => {
+        setReviewedTouristIds(new Set(snapshot.docs.map((feedbackDoc) => String(feedbackDoc.data()['touristId'] || ''))));
+      },
+      (error) => console.error('Failed to listen for feedback status:', error),
+    );
 
-    return () => { cancelled = true; };
+    return () => unsubscribe();
   }, [session?.id, session?.status]);
 
   // ── Timer: update currentTime every second only when active ──
@@ -346,19 +344,19 @@ const TouristList: React.FC = () => {
   };
 
   useEffect(() => {
-    if (!showModal) {
-      chatUnsubRef.current?.();
-      chatUnsubRef.current = null;
-    }
-  }, [showModal]);
-
-  useEffect(() => () => {
-    chatUnsubRef.current?.();
-  }, []);
+    if (!showModal || !chatId) return;
+    return subscribeMessages(chatId, setChatMessages);
+  }, [chatId, showModal]);
 
   useEffect(() => {
     liveCoordsRef.current = guideCoords ? { lat: guideCoords.latitude, lng: guideCoords.longitude } : null;
   }, [guideCoords]);
+
+  // ── Keep the guide's chat scrolled to the newest message ──
+  useEffect(() => {
+    const el = chatScrollRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [chatMessages.length, chatId]);
 
   const tourists = session?.tourists ?? [];
   const filteredTourists = tourists.filter((tourist) => {
@@ -372,7 +370,6 @@ const TouristList: React.FC = () => {
     setSelectedTourist(tourist);
     setShowModal(true);
 
-    chatUnsubRef.current?.();
     setChatMessages([]);
     setChatText('');
     setChatId(null);
@@ -382,17 +379,21 @@ const TouristList: React.FC = () => {
       if (!touristId) return;
 
       (async () => {
-        const guideName = session.guideName?.trim() || 'Tour Guide';
-        const touristName = tourist.name?.trim() || 'Tourist';
-        const id = await getOrCreateChat({
-          sessionId: session.id,
-          guideId: currentUser.uid,
-          guideName,
-          touristId,
-          touristName,
-        });
-        setChatId(id);
-        chatUnsubRef.current = subscribeMessages(id, setChatMessages);
+        try {
+          const guideName = session.guideName?.trim() || 'Tour Guide';
+          const touristName = tourist.name?.trim() || 'Tourist';
+          const id = await getOrCreateChat({
+            sessionId: session.id,
+            guideId: currentUser.uid,
+            guideName,
+            touristId,
+            touristName,
+          });
+          setChatId(id);
+        } catch (err) {
+          console.error('Failed to open chat with tourist:', err);
+          setToastMsg('Could not open chat with this tourist.');
+        }
       })();
     }
   };
@@ -412,7 +413,6 @@ const TouristList: React.FC = () => {
         </IonToolbar>
       </IonHeader>
 
-      <OfflineBanner />
 
       <IonContent className="list-page-content">
 
@@ -547,17 +547,28 @@ const TouristList: React.FC = () => {
                       <div className="row-col-id">{index + 1}</div>
                       <div className="row-col-name">
                         <IonAvatar className="tourist-avatar">
-                          <IonImg src="https://ionicframework.com/docs/img/demos/avatar.svg" />
+                          {tourist.photoUrl ? (
+                            <IonImg src={tourist.photoUrl} alt={tourist.name || 'Tourist'} />
+                          ) : (
+                            <IonImg src="https://ionicframework.com/docs/img/demos/avatar.svg" />
+                          )}
                         </IonAvatar>
                         <span className="tourist-name">
                           {tourist.name}
                           {currentUser?.uid === tourist.uid && ' (You)'}
                         </span>
                       </div>
-                      <div className="row-col-gender">{tourist.gender || '—'}</div>
-                      <div className="row-col-nationality">{tourist.nationality || '—'}</div>
-                      <div className="row-col-religion">{tourist.religion || '—'}</div>
-                      <div className="row-col-email">{tourist.email ?? '—'}</div>
+                      {/* Detail cells sit in their own container so the mobile
+                          grid below can lay them out — targeting the ion-item
+                          host directly never applied (the cells live inside the
+                          item's inner wrapper), which is what produced the
+                          cramped mid-word-wrapped columns. */}
+                      <div className="tourist-row-details">
+                        <div className="row-col-gender">{tourist.gender || '—'}</div>
+                        <div className="row-col-nationality">{tourist.nationality || '—'}</div>
+                        <div className="row-col-religion">{tourist.religion || '—'}</div>
+                        <div className="row-col-email">{tourist.email ?? '—'}</div>
+                      </div>
                       {isEndedSession && (
                         <div className={`row-col-feedback ${(tourist.uid ? reviewedTouristIds.has(tourist.uid) : false) ? 'feedback-reviewed' : 'feedback-pending'}`}>
                           {tourist.uid && reviewedTouristIds.has(tourist.uid) ? (
@@ -580,7 +591,6 @@ const TouristList: React.FC = () => {
                   <div className="no-results">
                     <IonIcon icon={searchOutline} />
                     <p>{sessionId ? 'No tourists have joined this tour yet.' : 'Generate a QR code first to track tourists.'}</p>
-                                      <p>No tourists have joined this session yet.</p>
                   </div>
                 )}
               </IonList>
@@ -611,12 +621,15 @@ const TouristList: React.FC = () => {
       </IonContent>
 
       {/* Tourist Details Modal */}
+      {/* Sheet modal: initialBreakpoint is above 0 and the body scrolls
+          internally, so dragging up/down scrolls the content instead of
+          dismissing the modal (the old [0, 0.4] sheet closed on scroll). */}
       <IonModal
         isOpen={showModal}
         onDidDismiss={() => setShowModal(false)}
         className="tourist-detail-modal"
-        breakpoints={[0, 0.4]}
-        initialBreakpoint={0.4}
+        breakpoints={[0.25, 0.55, 0.95]}
+        initialBreakpoint={0.9}
       >
         {selectedTourist && (
           <div className="detail-modal-content">
@@ -628,7 +641,11 @@ const TouristList: React.FC = () => {
 
             <div className="detail-avatar-container">
               <IonAvatar className="detail-avatar">
-                <IonImg src="https://ionicframework.com/docs/img/demos/avatar.svg" />
+                {selectedTourist.photoUrl ? (
+                  <IonImg src={selectedTourist.photoUrl} alt={selectedTourist.name || 'Tourist'} />
+                ) : (
+                  <IonImg src="https://ionicframework.com/docs/img/demos/avatar.svg" />
+                )}
               </IonAvatar>
               <h2>{selectedTourist.name}</h2>
             </div>
@@ -704,7 +721,7 @@ const TouristList: React.FC = () => {
             <div className="detail-chat-section">
               <h3 className="detail-chat-title">Messages</h3>
 
-              <div className="detail-chat-messages">
+              <div className="detail-chat-messages" ref={chatScrollRef}>
                 {chatMessages.length === 0 ? (
                   <p className="detail-chat-empty">No messages yet. Say hello!</p>
                 ) : (

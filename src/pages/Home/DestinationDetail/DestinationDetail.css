@@ -93,6 +93,70 @@
   touch-action: none;
 }
 
+.ai-route-user-marker {
+  position: relative;
+  width: 26px;
+  height: 26px;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+.ai-route-user-marker-pulse {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 26px;
+  height: 26px;
+  margin: -13px 0 0 -13px;
+  border-radius: 50%;
+  background: rgba(21, 85, 173, 0.35);
+  animation: ai-route-pulse 1.8s ease-out infinite;
+}
+
+.ai-route-user-marker-ring {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 26px;
+  height: 26px;
+  margin: -13px 0 0 -13px;
+  border-radius: 50%;
+  border: 2px solid rgba(21, 85, 173, 0.25);
+}
+
+.ai-route-user-marker-dot {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 14px;
+  height: 14px;
+  margin: -7px 0 0 -7px;
+  border-radius: 50%;
+  background: #1555ad;
+  border: 2.5px solid #ffffff;
+  box-shadow: 0 1px 5px rgba(15, 23, 42, 0.45);
+}
+
+.ai-route-user-marker-label {
+  position: absolute;
+  top: -22px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: rgba(15, 23, 42, 0.82);
+  color: #fff;
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+@keyframes ai-route-pulse {
+  0% { transform: scale(0.5); opacity: 0.9; }
+  70% { transform: scale(2.6); opacity: 0; }
+  100% { transform: scale(2.6); opacity: 0; }
+}
+
 
 .dd-hero::after {
   content: '';
@@ -109,7 +173,6 @@
 .dd-slide-btn {
   position: absolute;
   top: 50%;
-  transform: translateY(-50%);
   background: rgba(255, 255, 255, 0.9);
   border: none;
   border-radius: 50%;
@@ -128,7 +191,7 @@
 }
 
 .dd-slide-btn:active {
-  transform: translateY(-50%) scale(0.92);
+  background: rgba(255, 255, 255, 1);
 }
 
 .dd-slide-prev { left: 14px; }

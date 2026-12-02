@@ -29,6 +29,7 @@ import {
 import { useHistory, useLocation } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { usePermissions } from '../../context/PermissionsContext';
+import { useUserLocation } from '../../services/useUserLocation';
 import { fetchDestinationById, fetchDestinations } from '../../services/destinationService';
 import { Destination } from '../../types';
 import { useSpeechRecognition } from '../../hooks/useSpeechRecognition';
@@ -40,7 +41,7 @@ import { askAIGuide, recordSearchTerm, recordDestinationView, ChatTurn, parseRou
 import { speak as speakTts, stop as stopTts, pause as pauseTts, resume as resumeTts, subscribeTts } from '../../services/ttsService';
 import { getProfilePicCache } from '../../utils/profileImageStorage';
 import { safeVibrate } from '../../utils/vibration';
-import { DirectionsRenderer, GoogleMap, LoadScript, MarkerF, OverlayViewF } from '@react-google-maps/api';
+import { DirectionsRenderer, GoogleMap, MarkerF, OverlayViewF, useJsApiLoader } from '@react-google-maps/api';
 import { Capacitor } from '@capacitor/core';
 import './AIGuide.css';
 
@@ -190,12 +191,19 @@ export const IntegratedRouteMap: React.FC<{
   onClose?: () => void;
 }> = ({ destination, origin, onClose }) => {
   const history = useHistory();
+  const googleMaps = (globalThis as typeof globalThis & {
+    google?: { maps?: typeof google.maps };
+  }).google?.maps;
   const coords = destinationCoords(destination);
   const mapRef = useRef<google.maps.Map | null>(null);
   const [mapsReady, setMapsReady] = useState(false);
   const [directions, setDirections] = useState<google.maps.DirectionsResult | null>(null);
   const [travelMode, setTravelMode] = useState<'walking' | 'driving'>('walking');
   const [showDetails, setShowDetails] = useState(true);
+  const { isLoaded: mapsLoaded } = useJsApiLoader({
+    id: 'catour-google-maps-script',
+    googleMapsApiKey: import.meta.env.VITE_GOOGLE_MAPS_API_KEY,
+  });
 
   const destData = destination as any;
   const title = destData.title || destData.name || 'Destination';
@@ -214,24 +222,25 @@ export const IntegratedRouteMap: React.FC<{
   const center = coords ?? origin ?? { lat: 14.5764, lng: 121.0851 };
 
   const fitMapToRoute = useCallback((result: google.maps.DirectionsResult) => {
-    const bounds = new window.google.maps.LatLngBounds();
+    if (!googleMaps) return;
+    const bounds = new googleMaps.LatLngBounds();
     result.routes[0]?.overview_path.forEach(point => bounds.extend(point));
     mapRef.current?.fitBounds(bounds, { top: 50, right: 40, bottom: showDetails ? 160 : 60, left: 40 });
-  }, [showDetails]);
+  }, [googleMaps, showDetails]);
 
   useEffect(() => {
-    if (!mapsReady || !coords || !origin || !window.google?.maps?.DirectionsService) return;
+    if (!mapsReady || !coords || !origin || !googleMaps?.DirectionsService) return;
 
     try {
-      const directionsService = new window.google.maps.DirectionsService();
+      const directionsService = new googleMaps.DirectionsService();
       directionsService.route({
         origin,
         destination: coords,
         travelMode: travelMode === 'walking'
-          ? window.google.maps.TravelMode.WALKING
-          : window.google.maps.TravelMode.DRIVING,
+          ? googleMaps.TravelMode.WALKING
+          : googleMaps.TravelMode.DRIVING,
       }, (result, status) => {
-        if (status === window.google.maps.DirectionsStatus.OK && result) {
+        if (status === googleMaps.DirectionsStatus.OK && result) {
           setDirections(result);
           fitMapToRoute(result);
         }
@@ -239,7 +248,7 @@ export const IntegratedRouteMap: React.FC<{
     } catch (err) {
       console.warn('[AIGuide] DirectionsService not available:', err);
     }
-  }, [coords?.lat, coords?.lng, fitMapToRoute, mapsReady, origin?.lat, origin?.lng, travelMode]);
+  }, [coords?.lat, coords?.lng, fitMapToRoute, googleMaps, mapsReady, origin?.lat, origin?.lng, travelMode]);
 
   const openGoogleMaps = () => {
     if (!coords) return;
@@ -283,11 +292,7 @@ export const IntegratedRouteMap: React.FC<{
         )}
       </div>
 
-      <LoadScript
-        googleMapsApiKey={import.meta.env.VITE_GOOGLE_MAPS_API_KEY}
-        loadingElement={<div style={{ display: 'none' }} />}
-      >
-        <GoogleMap
+      {mapsLoaded && <GoogleMap
           mapContainerClassName="ai-route-map-frame"
           center={center}
           zoom={15}
@@ -310,10 +315,10 @@ export const IntegratedRouteMap: React.FC<{
             <MarkerF
               position={coords}
               title={title}
-              icon={window.google?.maps ? {
+              icon={googleMaps ? {
                 url: DESTINATION_PIN_ICON,
-                scaledSize: new window.google.maps.Size(38, 48),
-                anchor: new window.google.maps.Point(19, 46),
+                scaledSize: new googleMaps.Size(38, 48),
+                anchor: new googleMaps.Point(19, 46),
               } : undefined}
             />
           )}
@@ -323,8 +328,7 @@ export const IntegratedRouteMap: React.FC<{
               options={{ suppressMarkers: true, polylineOptions: { strokeColor: '#1555ad', strokeWeight: 5 } }}
             />
           )}
-        </GoogleMap>
-      </LoadScript>
+        </GoogleMap>}
 
       {/* Destination Info Card at bottom of AI Navigation */}
       <div className={`ai-route-dest-card${showDetails ? '' : ' collapsed'}`}>
@@ -551,6 +555,7 @@ const AIGuide: React.FC = () => {
   const [isPaused, setIsPaused]         = useState(false);
   const [isSearching, setIsSearching]   = useState(false);
   const [isThinking, setIsThinking]     = useState(false);
+  const [apiLoadingMessage, setApiLoadingMessage] = useState('Preparing local recommendations');
   const [voiceSpeed, setVoiceSpeed]     = useState(1.0);
   const [showSettings, setShowSettings] = useState(false);
   const [isMuted, setIsMuted]           = useState(false);
@@ -574,8 +579,11 @@ const AIGuide: React.FC = () => {
   const [, setPlacesLoading] = useState(true);
   const [, setPlacesError]   = useState<string | null>(null);
 
-  // User geolocation
-  const [userLocation, setUserLocation] = useState<{ lat: number; lng: number } | null>(null);
+  // User geolocation is shared with the other map and proximity flows.
+  const { coords: liveCoords } = useUserLocation();
+  const userLocation = liveCoords
+    ? { lat: liveCoords.latitude, lng: liveCoords.longitude }
+    : null;
 
   // ── Refs ───────────────────────────────────────────────────────────────────
 
@@ -650,22 +658,6 @@ const AIGuide: React.FC = () => {
       }
     }
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
-
-  // ── Request user location once ────────────────────────────────────────────
-
-  useEffect(() => {
-    if (!navigator.geolocation || !isGranted('maps')) return;
-    const watchId = navigator.geolocation.watchPosition(
-      pos => {
-        if (!mountedRef.current) return;
-        setUserLocation({ lat: pos.coords.latitude, lng: pos.coords.longitude });
-      },
-      err => console.warn('Geolocation unavailable:', err.message),
-      { enableHighAccuracy: true, timeout: 10_000, maximumAge: 30_000 }
-    );
-
-    return () => navigator.geolocation.clearWatch(watchId);
-  }, [isGranted('maps')]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── Fetch destinations ─────────────────────────────────────────────────────
   // Kept as raw Destination[] so it can be passed directly into askAIGuide(),
@@ -896,6 +888,7 @@ const AIGuide: React.FC = () => {
   ): Promise<{ text: string; places: PlaceSuggestion[]; showRouteToId?: string }> => {
     setIsSearching(true);
     setIsThinking(true);
+    setApiLoadingMessage('Preparing local recommendations');
 
     try {
       // Keep last 6 turns for context, excluding the message we're about to
@@ -918,6 +911,7 @@ const AIGuide: React.FC = () => {
         history: chatHistory,
         destinations,
         coords,
+        onProgress: setApiLoadingMessage,
       });
 
       const suggestedPlaces = response.recommendedDestinationIds
@@ -1147,7 +1141,6 @@ const AIGuide: React.FC = () => {
       originX: routeMapPosition.x,
       originY: routeMapPosition.y,
     };
-    event.preventDefault();
   };
 
   const handleRouteMapDragMove = (event: React.PointerEvent<HTMLDivElement>) => {
@@ -1414,7 +1407,7 @@ const AIGuide: React.FC = () => {
               <img src={AI_AVATAR} alt="" className="profile-img" aria-hidden="true" />
               <div className="searching-state">
                 <IonIcon icon={searchOutline} className="searching-pulse" aria-hidden="true" />
-                <span>Searching for places…</span>
+                <span>{apiLoadingMessage}...</span>
               </div>
             </div>
           )}

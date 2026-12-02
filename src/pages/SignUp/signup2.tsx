@@ -112,8 +112,8 @@ const SignUP2: React.FC = () => {
 
   return (
     <IonPage>
-      <IonContent className="login-content" fullscreen>
-        <IonToolbar>
+      <IonContent className="login-content signup-page" fullscreen>
+        <IonToolbar className="signup-toolbar">
           <IonButtons slot="start">
             <IonBackButton defaultHref="/signUp1" />
           </IonButtons>
@@ -172,7 +172,7 @@ const SignUP2: React.FC = () => {
               <IonIcon
                 icon={showPassword ? eyeOffOutline : eyeOutline}
                 slot="end"
-                style={{ cursor: 'pointer', color: '#9aa4b2', fontSize: 20 }}
+                className="password-toggle"
                 onClick={() => setShowPassword(p => !p)}
               />
             </IonItem>
@@ -190,7 +190,7 @@ const SignUP2: React.FC = () => {
               <IonIcon
                 icon={showConfirm ? eyeOffOutline : eyeOutline}
                 slot="end"
-                style={{ cursor: 'pointer', color: '#9aa4b2', fontSize: 20 }}
+                className="password-toggle"
                 onClick={() => setShowConfirm(p => !p)}
               />
             </IonItem>

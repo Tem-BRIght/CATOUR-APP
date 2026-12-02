@@ -24,7 +24,7 @@ import {
   mailOutline,
   helpCircleOutline
 } from 'ionicons/icons';
-import { collection, getDocs, query, orderBy } from 'firebase/firestore';
+import { collection, onSnapshot, query, orderBy } from 'firebase/firestore';
 import { firestore } from '../../firebase';
 import './Help.css';
 
@@ -62,18 +62,15 @@ const Help: React.FC = () => {
   const [expandedCategory, setExpandedCategory] = useState<string | null>(null);
 
   useEffect(() => {
-    const fetchFaqs = async () => {
-      try {
-        const snap = await getDocs(query(collection(firestore, 'faqs'), orderBy('order', 'asc')));
-        if (!snap.empty) {
-          const loaded = snap.docs.map(doc => ({ id: doc.id, ...doc.data() } as FAQItem));
-          setFaqs(loaded);
-        }
-      } catch (err) {
-        console.warn('[Help] Failed to load dynamic FAQs, falling back to defaults:', err);
-      }
-    };
-    fetchFaqs();
+    const unsubscribe = onSnapshot(
+      query(collection(firestore, 'faqs'), orderBy('order', 'asc')),
+      (snapshot) => {
+        setFaqs(snapshot.docs.map(faqDoc => ({ id: faqDoc.id, ...faqDoc.data() } as FAQItem)));
+      },
+      (error) => console.warn('[Help] Failed to listen for dynamic FAQs, falling back to defaults:', error),
+    );
+
+    return () => unsubscribe();
   }, []);
 
   const filteredFaqs = faqs.length > 0

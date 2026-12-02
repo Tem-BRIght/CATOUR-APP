@@ -23,7 +23,7 @@
 
 import {
   collection, doc, setDoc, addDoc, getDoc, onSnapshot,
-  query, orderBy, limit, serverTimestamp, Unsubscribe,
+  query, orderBy, limit, serverTimestamp, runTransaction, Unsubscribe,
 } from 'firebase/firestore';
 import { firestore } from '../firebase';
 
@@ -57,9 +57,18 @@ export const buildChatId = (sessionId: string, touristId: string) =>
 
 /**
  * getOrCreateChat
- * Ensures the parent chat doc exists (creates it on first message) and
- * returns the chatId. Safe to call every time the modal opens — setDoc
- * with merge won't clobber an existing thread's history.
+ * Ensures the parent chat doc exists and returns the chatId. Safe to call
+ * every time either side opens the thread — a transaction only writes when
+ * the doc is missing, so a second opener (guide or tourist) performs a
+ * no-op read instead of an update.
+ *
+ * That distinction matters: Firestore treats setDoc on an existing doc as
+ * an *update*, and the chat rules only permit updates to the sendMessage
+ * preview fields (lastMessage/lastMessageSenderId/lastMessageAt). The old
+ * `setDoc(..., { merge: true })` therefore got permission-denied for
+ * whichever side opened the thread second, which silently killed that
+ * side's realtime subscription. With the transaction, the doc is only ever
+ * created (create rule), never re-written.
  */
 export async function getOrCreateChat(params: {
   sessionId: string;
@@ -70,16 +79,21 @@ export async function getOrCreateChat(params: {
 }): Promise<string> {
   const { sessionId, guideId, guideName, touristId, touristName } = params;
   const chatId = buildChatId(sessionId, touristId);
+  const ref = chatDoc(chatId);
 
-  await setDoc(chatDoc(chatId), {
-    sessionId,
-    guideId,
-    guideName,
-    touristId,
-    touristName,
-    participants: [guideId, touristId],
-    createdAt: serverTimestamp(),
-  }, { merge: true });
+  await runTransaction(firestore, async (tx) => {
+    const existing = await tx.get(ref);
+    if (existing.exists()) return; // thread already open — never clobber metadata
+    tx.set(ref, {
+      sessionId,
+      guideId,
+      guideName,
+      touristId,
+      touristName,
+      participants: [guideId, touristId],
+      createdAt: serverTimestamp(),
+    });
+  });
 
   return chatId;
 }

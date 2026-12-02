@@ -13,7 +13,7 @@ import {
 } from '@ionic/react';
 import { useHistory, useLocation, useParams } from 'react-router-dom';
 import { arrowBackOutline, star, starOutline } from 'ionicons/icons';
-import { collection, query, where, getDocs, doc, getDoc } from 'firebase/firestore';
+import { collection, query, where, onSnapshot, doc, getDoc } from 'firebase/firestore';
 import { firestore } from '../../firebase';
 import type { TourSession } from '../../services/sessionService';
 import './Reviews.css';
@@ -42,7 +42,11 @@ const Reviews: React.FC = () => {
       return;
     }
 
-    const loadReviews = async () => {
+    let cancelled = false;
+    let unsubscribeReviews: (() => void) | null = null;
+    let unsubscribeSessions: (() => void) | null = null;
+
+    const subscribeToReviews = async () => {
       try {
         let guideUid = guideId?.trim() || '';
 
@@ -64,58 +68,73 @@ const Reviews: React.FC = () => {
         const q = sessionId
           ? query(collection(firestore, 'feedback'), where('sessionId', '==', sessionId))
           : query(collection(firestore, 'feedback'), where('guideId', '==', guideUid));
-        const snap = await getDocs(q);
-        const data = snap.docs
-          .map(d => ({ id: d.id, ...(d.data() as any) }))
-          .sort((a, b) => {
-            const aTs = a.createdAt && typeof a.createdAt?.toDate === 'function' ? a.createdAt.toDate().getTime() : new Date(a.createdAt || 0).getTime();
-            const bTs = b.createdAt && typeof b.createdAt?.toDate === 'function' ? b.createdAt.toDate().getTime() : new Date(b.createdAt || 0).getTime();
-            return bTs - aTs;
+        let liveReviews: any[] = [];
+        let liveSessions: { id: string; data: any }[] = [];
+
+        const rebuild = () => {
+          const sessionReviews = liveReviews
+            .filter((review: any) =>
+              (!sessionId || review.sessionId === sessionId) &&
+              (!touristId || review.touristId === touristId)
+            )
+            .sort((a, b) => {
+              const aTs = a.createdAt && typeof a.createdAt?.toDate === 'function' ? a.createdAt.toDate().getTime() : new Date(a.createdAt || 0).getTime();
+              const bTs = b.createdAt && typeof b.createdAt?.toDate === 'function' ? b.createdAt.toDate().getTime() : new Date(b.createdAt || 0).getTime();
+              return bTs - aTs;
+            });
+          setReviews(sessionReviews);
+
+          const reviewedKeys = new Set(sessionReviews.map((review: any) => `${review.sessionId}_${review.touristId}`));
+          const pendingList: typeof pending = [];
+          liveSessions.forEach(({ id, data }) => {
+            const session = { id, ...data } as TourSession;
+            if (sessionId && session.id !== sessionId) return;
+            if (session.status !== 'ended') return;
+            (session.tourists || []).forEach((tourist) => {
+              if (!tourist.uid || (touristId && tourist.uid !== touristId)) return;
+              if (!reviewedKeys.has(`${session.id}_${tourist.uid}`)) {
+                pendingList.push({
+                  sessionId: session.id,
+                  touristUid: tourist.uid,
+                  touristName: tourist.name || 'Tourist',
+                  destinationName: session.destinationName,
+                  startTime: session.startTime,
+                });
+              }
+            });
           });
-        const sessionReviews = data.filter((review: any) =>
-          (!sessionId || review.sessionId === sessionId) &&
-          (!touristId || review.touristId === touristId)
-        );
-        setReviews(sessionReviews);
+          setPending(pendingList);
+        };
 
-        // Cross-reference every ended session's tourist list against the
-        // feedback docs above to find tourists who joined but never reviewed.
-        // Single equality filter — no composite index required.
-        const sessionsSnap = await getDocs(
-          query(collection(firestore, 'sessions'), where('guideId', '==', guideUid))
-        );
-
-        const reviewedKeys = new Set(sessionReviews.map((r: any) => `${r.sessionId}_${r.touristId}`));
-        const pendingList: typeof pending = [];
-
-        sessionsSnap.docs.forEach((sDoc) => {
-          const s = { id: sDoc.id, ...sDoc.data() } as TourSession;
-          if (sessionId && s.id !== sessionId) return;
-          if (s.status !== 'ended') return; // only ended tours are eligible for feedback
-          (s.tourists || []).forEach((t) => {
-            if (!t.uid) return;
-            if (touristId && t.uid !== touristId) return;
-            const key = `${s.id}_${t.uid}`;
-            if (!reviewedKeys.has(key)) {
-              pendingList.push({
-                sessionId: s.id,
-                touristUid: t.uid,
-                touristName: t.name || 'Tourist',
-                destinationName: s.destinationName,
-                startTime: s.startTime,
-              });
-            }
-          });
+        unsubscribeReviews = onSnapshot(q, (snapshot) => {
+          liveReviews = snapshot.docs.map(reviewDoc => ({ id: reviewDoc.id, ...(reviewDoc.data() as any) }));
+          rebuild();
+          if (!cancelled) setIsLoading(false);
+        }, (error) => {
+          console.error('[Reviews] feedback listener failed:', error);
+          if (!cancelled) setIsLoading(false);
         });
-        setPending(pendingList);
+
+        unsubscribeSessions = onSnapshot(
+          query(collection(firestore, 'sessions'), where('guideId', '==', guideUid)),
+          (snapshot) => {
+            liveSessions = snapshot.docs.map(sessionDoc => ({ id: sessionDoc.id, data: sessionDoc.data() }));
+            rebuild();
+          },
+          (error) => console.error('[Reviews] sessions listener failed:', error),
+        );
       } catch (err) {
         console.error('Failed to load reviews:', err);
-      } finally {
-        setIsLoading(false);
+        if (!cancelled) setIsLoading(false);
       }
     };
 
-    loadReviews();
+    subscribeToReviews();
+    return () => {
+      cancelled = true;
+      unsubscribeReviews?.();
+      unsubscribeSessions?.();
+    };
   }, [guideId, reviewTargetId, sessionId, touristId]);
 
   const totalReviews = reviews.length;

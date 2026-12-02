@@ -216,8 +216,8 @@ const GoogleUserProfile: React.FC = () => {
 
   return (
     <IonPage>
-      <IonContent className="login-content google-profile-content" fullscreen>
-        <IonToolbar>
+      <IonContent className="login-content signup-page google-profile-content" fullscreen>
+        <IonToolbar className="signup-toolbar">
           <IonButtons slot="start">
             <IonButton
               aria-label="Cancel profile setup"

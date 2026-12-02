@@ -17,18 +17,15 @@ import {
   checkmarkCircleOutline,
 } from 'ionicons/icons';
 import {
-  getAuth,
   reauthenticateWithCredential,
   EmailAuthProvider,
   updatePassword,
 } from 'firebase/auth';
 import { doc, updateDoc } from 'firebase/firestore';
-import { firestore } from '../../firebase';
+import { auth, firestore } from '../../firebase';
 import { useAuth } from '../../context/AuthContext';
 import './ChangePassword.css';
 import FeedbackOverlay from '../../components/FeedbackOverlay';
-
-const auth = getAuth();
 
 function strengthOf(pw: string): 'weak' | 'fair' | 'strong' | null {
   if (!pw) return null;
@@ -123,12 +120,17 @@ const ChangePassword: React.FC<Props> = ({ forced: forcedProp, onForceComplete }
 
   const handleSuccessDismiss = () => {
     setShowSuccessAlert(false);
-    if (forced && onForceComplete) {
-      onForceComplete();
-    } else {
-      // If not forced, go back to profile
-      window.history.back();
+    if (forced) {
+      if (onForceComplete) {
+        onForceComplete();
+      } else {
+        history.replace('/tourguide/home');
+      }
+      return;
     }
+
+    // If not forced, go back to profile
+    window.history.back();
   };
 
   return (

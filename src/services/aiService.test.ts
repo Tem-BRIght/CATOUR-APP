@@ -3,8 +3,9 @@ import { describe, expect, it, vi, beforeEach } from 'vitest';
 vi.mock('../firebase', () => ({ firestore: { type: 'fake-firestore' } }));
 vi.mock('./groqClient', () => ({ callGroqChat: vi.fn() }));
 
-import { parseRouteIntent, rankDestinations, parseItineraryResponse } from './aiService';
+import { parseRouteIntent, rankDestinations, parseItineraryResponse, askAIGuide } from './aiService';
 import { Destination } from '../types';
+import { callGroqChat } from './groqClient';
 
 function makeDest(overrides: Partial<Destination> & { id: string }): Destination {
   return {
@@ -95,6 +96,26 @@ describe('rankDestinations', () => {
     const far = makeDest({ id: 'far', name: 'Far', rating: 3, location: { lat: 14.70, lng: 121.20 } });
     const ranked = rankDestinations([far, near], { latitude: 14.58, longitude: 121.09 });
     expect(ranked[0].dest.id).toBe('near');
+  });
+});
+
+describe('askAIGuide', () => {
+  it('truncates oversized Groq messages before sending them', async () => {
+    const mockedCall = vi.mocked(callGroqChat);
+    mockedCall.mockResolvedValue({ data: { reply: '{"reply":"ok"}' } } as any);
+
+    await askAIGuide({
+      uid: 'user-1',
+      message: 'Tell me about Pasig',
+      history: [{ role: 'user', text: 'x'.repeat(8000) }],
+      destinations: [makeDest({ id: 'd1', name: 'Pasig Museum', rating: 5, description: 'Museum' })],
+      coords: null,
+    });
+
+    const payload = mockedCall.mock.calls[0]?.[0] as any;
+    expect(payload).toBeTruthy();
+    expect(payload.messages.every((msg: any) => msg.content.length <= 5000)).toBe(true);
+    expect(payload.messages[1].content.length).toBeLessThan(8000);
   });
 });
 

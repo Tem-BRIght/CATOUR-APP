@@ -26,14 +26,17 @@ import {
   timeOutline,
   sendOutline,
   checkmarkCircleOutline,
+  imageOutline,
+  closeCircleOutline,
 } from 'ionicons/icons';
+import { getDownloadURL, ref as storageRef, uploadBytes } from 'firebase/storage';
 import {
   collection, doc, onSnapshot, serverTimestamp, setDoc, updateDoc,
-  query, where, getDocs,
+  query, where,
 } from 'firebase/firestore';
 import { useHistory } from 'react-router-dom';
 import { useAuth } from '../../../context/AuthContext';
-import { firestore } from '../../../firebase';
+import { firestore, storage } from '../../../firebase';
 
 import './ContactSupport.css';
 
@@ -54,6 +57,8 @@ const ContactSupport: React.FC = () => {
   const [ticketId, setTicketId] = useState<string | null>(null);
   const [ticketStatus, setTicketStatus] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
+  const [attachment, setAttachment] = useState<File | null>(null);
+  const [attachmentPreview, setAttachmentPreview] = useState<string | null>(null);
   const { user } = useAuth();
   const history = useHistory();
 
@@ -65,25 +70,27 @@ const ContactSupport: React.FC = () => {
   useEffect(() => {
     if (!user?.uid) return;
 
-    (async () => {
-      try {
-        const q = query(
-          collection(firestore, 'supportTickets'),
-          where('userId', '==', user.uid),
-        );
-        const snap = await getDocs(q);
-        if (!snap.empty) {
-          const latest = [...snap.docs].sort((a, b) => {
-            const aTime = a.data().lastMessageAt?.toMillis?.() ?? 0;
-            const bTime = b.data().lastMessageAt?.toMillis?.() ?? 0;
-            return bTime - aTime;
-          })[0];
-          setTicketId(latest.id);
+    const unsubscribe = onSnapshot(
+      query(
+        collection(firestore, 'supportTickets'),
+        where('userId', '==', user.uid),
+      ),
+      (snapshot) => {
+        if (snapshot.empty) {
+          setTicketId(null);
+          return;
         }
-      } catch (err) {
-        console.error('[ContactSupport] failed to look up existing ticket', err);
-      }
-    })();
+        const latest = [...snapshot.docs].sort((a, b) => {
+          const aTime = a.data().lastMessageAt?.toMillis?.() ?? 0;
+          const bTime = b.data().lastMessageAt?.toMillis?.() ?? 0;
+          return bTime - aTime;
+        })[0];
+        setTicketId(latest.id);
+      },
+      (error) => console.error('[ContactSupport] ticket listener failed:', error),
+    );
+
+    return () => unsubscribe();
   }, [user?.uid]);
 
   useEffect(() => {
@@ -101,8 +108,8 @@ const ContactSupport: React.FC = () => {
   }, [ticketId]);
 
   const handleSendMessage = async () => {
-    if (!message.trim()) {
-      setToastMsg('Please enter a message before sending.');
+    if (!message.trim() && !attachment) {
+      setToastMsg('Enter a message or attach a photo before sending.');
       setShowToast(true);
       return;
     }
@@ -112,18 +119,19 @@ const ContactSupport: React.FC = () => {
       setSending(true);
 
       const text = message.trim();
+      const lastMessage = text || 'Photo attachment';
       const catObj = SUPPORT_CATEGORIES.find(c => c.id === selectedCategory) || SUPPORT_CATEGORIES[0];
-      const reopening = ticketId && ticketStatus === 'resolved';
-      const ticketRef = ticketId
+      const useExistingTicket = !!ticketId && ticketStatus !== 'resolved';
+      const ticketRef = useExistingTicket
         ? doc(firestore, 'supportTickets', ticketId)
         : doc(collection(firestore, 'supportTickets'));
       const messageRef = doc(collection(ticketRef, 'messages'));
 
-      if (reopening) {
+      if (useExistingTicket) {
         await updateDoc(ticketRef, {
           category: catObj.id,
           priority: catObj.priority,
-          lastMessage: text,
+          lastMessage,
           lastMessageAt: serverTimestamp(),
           lastMessageBySenderRole: 'user',
           status: 'open',
@@ -139,9 +147,9 @@ const ContactSupport: React.FC = () => {
           userName: user.displayName || user.email?.split('@')[0] || 'Tourist',
           category: catObj.id,
           priority: catObj.priority,
-          subject: `${catObj.label}: ${text.slice(0, 50)}${text.length > 50 ? '…' : ''}`,
-          message: text,
-          lastMessage: text,
+          subject: `${catObj.label}: ${lastMessage.slice(0, 50)}${lastMessage.length > 50 ? '…' : ''}`,
+          message: lastMessage,
+          lastMessage,
           lastMessageAt: serverTimestamp(),
           lastMessageBySenderRole: 'user',
           assignedAdminId: null,
@@ -151,15 +159,25 @@ const ContactSupport: React.FC = () => {
           createdAt: serverTimestamp(),
         });
       }
+      let imageUrl: string | null = null;
+      if (attachment) {
+        const imageRef = storageRef(storage, `supportAttachments/${user.uid}/${ticketRef.id}/${Date.now()}-${attachment.name}`);
+        await uploadBytes(imageRef, attachment, { contentType: attachment.type });
+        imageUrl = await getDownloadURL(imageRef);
+      }
+
       await setDoc(messageRef, {
         senderId: user.uid,
         senderRole: 'user',
         text,
+        ...(imageUrl ? { imageUrl } : {}),
         createdAt: serverTimestamp(),
         readAt: null,
       });
 
       setMessage('');
+      setAttachment(null);
+      setAttachmentPreview(null);
       history.push(`/support-chat/${ticketRef.id}`);
     } catch (err) {
       console.error('[ContactSupport] failed to send message', err);
@@ -168,6 +186,24 @@ const ContactSupport: React.FC = () => {
     } finally {
       setSending(false);
     }
+  };
+
+  const handleAttachment = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      setToastMsg('Please choose an image file.');
+      setShowToast(true);
+      return;
+    }
+    if (file.size > 20 * 1024 * 1024) {
+      setToastMsg('Photos must be 20 MB or smaller.');
+      setShowToast(true);
+      return;
+    }
+    setAttachment(file);
+    setAttachmentPreview(URL.createObjectURL(file));
   };
 
   return (
@@ -336,11 +372,24 @@ const ContactSupport: React.FC = () => {
               value={message}
               onIonInput={e => setMessage(e.detail.value ?? '')}
             />
+            {attachmentPreview && (
+              <div className="support-attachment-preview">
+                <img src={attachmentPreview} alt="Selected support attachment" />
+                <button type="button" aria-label="Remove photo" onClick={() => { setAttachment(null); setAttachmentPreview(null); }}>
+                  <IonIcon icon={closeCircleOutline} />
+                </button>
+              </div>
+            )}
+            <label className="support-attachment-button">
+              <IonIcon icon={imageOutline} />
+              Add photo
+              <input type="file" accept="image/*" onChange={handleAttachment} hidden />
+            </label>
             <IonButton
               expand="block"
               type="button"
               className="contact-send-btn"
-              disabled={sending}
+              disabled={sending || (!message.trim() && !attachment)}
               onClick={handleSendMessage}
             >
               <IonIcon icon={checkmarkCircleOutline} slot="start" />

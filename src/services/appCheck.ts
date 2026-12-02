@@ -24,6 +24,10 @@ const RECAPTCHA_SITE_KEY = import.meta.env.VITE_RECAPTCHA_SITE_KEY as string | u
 const IS_DEBUG = import.meta.env.VITE_APPCHECK_DEBUG === 'true';
 const IS_DEV = import.meta.env.DEV;
 
+const globalWithAppCheckToken = globalThis as typeof globalThis & {
+  FIREBASE_APPCHECK_DEBUG_TOKEN?: boolean | string;
+};
+
 /**
  * Initialize Firebase App Check.
  * Call this once after Firebase is initialized, before any Firestore/Storage calls.
@@ -42,7 +46,7 @@ export async function initAppCheck(app: FirebaseApp): Promise<void> {
       // Debug mode — allows requests without valid reCAPTCHA attestation.
       // NEVER enable this in production — it defeats the purpose of App Check.
       console.info('[AppCheck] Initializing in debug mode — no reCAPTCHA required');
-      (self as any).FIREBASE_APPCHECK_DEBUG_TOKEN = true;
+      globalWithAppCheckToken.FIREBASE_APPCHECK_DEBUG_TOKEN = true;
     }
 
     if (!IS_DEBUG && !IS_DEV && !RECAPTCHA_SITE_KEY) {

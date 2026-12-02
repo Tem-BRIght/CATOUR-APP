@@ -211,6 +211,15 @@
   height: 32px;
   border: 2px solid #1a8fe3;
   border-radius: 50%;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.tourist-avatar ion-img,
+.tourist-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
 }
 
 .tourist-name {
@@ -236,6 +245,13 @@
   padding-left: 0.5rem;
   font-size: 0.78rem;
   font-weight: 700;
+}
+
+/* Detail cells flow with the row on desktop (their percentage widths resolve
+   against the row's inner flex wrapper). Only mobile switches this container
+   to a grid — see the media query below. */
+.tourist-row-details {
+  display: contents;
 }
 
 .feedback-reviewed { color: #2e7d32; }
@@ -274,6 +290,9 @@
   display: flex;
   flex-direction: column;
   background: #ffffff;
+  /* Keep the sheet from being dragged past its breakpoints when the content
+     is taller than the sheet — only the info list scrolls. */
+  overflow: hidden;
 }
 
 .detail-modal-header {
@@ -302,6 +321,14 @@
   border: 4px solid #1a8fe3;
   border-radius: 50%;
   margin-bottom: 1rem;
+  overflow: hidden;
+}
+
+.detail-avatar ion-img,
+.detail-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
 }
 
 .detail-avatar-container h2 {
@@ -313,7 +340,10 @@
 
 .detail-info {
   flex: 1;
+  min-height: 0;
+  overflow-y: auto;
   margin-bottom: 1.5rem;
+  padding-right: 0.25rem;
 }
 
 .detail-info-item {
@@ -406,9 +436,6 @@
   }
 
   .tourist-page-row {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    gap: 0.5rem 0.85rem;
     --padding-start: 1rem;
     --inner-padding-end: 1rem;
     --min-height: 0;
@@ -416,41 +443,77 @@
     padding-bottom: 0.9rem;
   }
 
-  .tourist-page-row > div {
-    width: auto;
-    min-width: 0;
-    padding-left: 0;
-    white-space: normal;
-  }
-
   .row-col-id {
     display: none;
   }
 
   .row-col-name {
-    grid-column: 1 / -1;
+    width: 100%;
+    max-width: 100%;
+    flex: 0 0 100%;
+    margin-bottom: 0.6rem;
   }
 
-  .row-col-gender::before,
-  .row-col-nationality::before,
-  .row-col-religion::before,
-  .row-col-email::before {
+  /* The grid goes on this plain container (a light-DOM child of the ion-item),
+     so the columns actually apply. Targeting the ion-item host (or its native
+     part) never worked — the cells live inside the item's inner wrapper —
+     which is what produced the cramped mid-word-wrapped columns. */
+  .tourist-row-details {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 0.65rem 0.9rem;
+    width: 100%;
+    max-width: 100%;
+    flex: 0 0 100%;
+  }
+
+  .tourist-row-details > div {
+    width: auto;
+    min-width: 0;
+    padding-left: 0;
+    white-space: normal;
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
+  }
+
+  .tourist-row-details > div::before {
     display: block;
     color: #8fa3bc;
-    content: 'Gender';
     font-size: 0.68rem;
     font-weight: 600;
     margin-bottom: 0.15rem;
     text-transform: uppercase;
   }
 
+  .row-col-gender::before { content: 'Gender'; }
   .row-col-nationality::before { content: 'Nationality'; }
   .row-col-religion::before { content: 'Religion'; }
   .row-col-email::before { content: 'Email'; }
 
+  .row-col-gender,
+  .row-col-nationality,
+  .row-col-religion {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-size: 0.85rem;
+    color: #334155;
+  }
+
+  /* Emails are long — let them wrap inside their half-width cell instead of
+     overflowing or being ellipsized away. */
+  .row-col-email {
+    font-size: 0.82rem;
+    color: #5a6a7a;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+
   .row-col-feedback {
-    grid-column: 1 / -1;
+    width: 100%;
     padding-left: 0;
+    margin-top: 0.5rem;
   }
 }
 /* ── Session FAB ── */

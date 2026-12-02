@@ -11,8 +11,7 @@ import {
 } from '@ionic/react';
 import { useHistory, useParams } from 'react-router-dom';
 import { arrowBackOutline, listOutline, timeOutline } from 'ionicons/icons';
-import { doc, getDoc } from 'firebase/firestore';
-import { firestore } from '../../firebase';
+import { subscribeSession } from '../../services/sessionService';
 import './Feedbackqr.css';
 
 const buildQRUrl = (data: string) =>
@@ -23,29 +22,38 @@ const FeedbackQR: React.FC = () => {
   const { sessionId } = useParams<{ sessionId: string }>();
   const [qrUrl, setQrUrl] = useState('');
   const [isLoading, setIsLoading] = useState(true);
+  const [sessionStatus, setSessionStatus] = useState<string | null>(null);
   const [expiresIn, setExpiresIn] = useState(600);
-  const [sessionData, setSessionData] = useState<any>(null);
   const feedbackUrl = sessionId ? `${window.location.origin}/feedback/${sessionId}` : '';
 
   useEffect(() => {
     if (!sessionId) {
       setIsLoading(false);
+      setSessionStatus(null);
+      setQrUrl('');
       return;
     }
 
-    const loadData = async () => {
-      try {
-        const sessionSnap = await getDoc(doc(firestore, 'sessions', sessionId));
-        if (sessionSnap.exists()) setSessionData({ id: sessionSnap.id, ...sessionSnap.data() });
-        setQrUrl(buildQRUrl(feedbackUrl));
-      } catch (err) {
-        console.error('Failed to load session data:', err);
-      } finally {
+    const unsubscribe = subscribeSession(sessionId, (data) => {
+      if (!data) {
+        setSessionStatus(null);
+        setQrUrl('');
         setIsLoading(false);
+        return;
       }
-    };
 
-    loadData();
+      setSessionStatus(data.status || null);
+
+      if (data.status === 'ended') {
+        setQrUrl(buildQRUrl(feedbackUrl));
+      } else {
+        setQrUrl('');
+      }
+
+      setIsLoading(false);
+    });
+
+    return () => unsubscribe();
   }, [sessionId, feedbackUrl]);
 
   useEffect(() => {
@@ -62,6 +70,7 @@ const FeedbackQR: React.FC = () => {
   };
 
   const isExpired = expiresIn === 0;
+  const canShowQr = !isLoading && sessionStatus === 'ended' && !isExpired && !!qrUrl;
 
   return (
     <IonPage>
@@ -82,10 +91,12 @@ const FeedbackQR: React.FC = () => {
           <div className={`fqr-card ${isExpired ? 'fqr-expired' : ''}`}>
             <div className="fqr-card-inner">
               {isLoading ? <div className="fqr-loading"><IonSpinner name="crescent" /><p>Loading QR…</p></div>
+                : sessionStatus !== 'ended' ? <div className="fqr-expired-overlay"><IonIcon icon={timeOutline} /><p>Feedback unavailable</p><span>This tour is not in an ended state yet.</span></div>
                 : isExpired ? <div className="fqr-expired-overlay"><IonIcon icon={timeOutline} /><p>QR Expired</p><span>The feedback window has closed.</span></div>
-                : <img src={qrUrl} alt="Feedback QR code" className="fqr-image" />}
+                : canShowQr ? <img src={qrUrl} alt="Feedback QR code" className="fqr-image" />
+                : <div className="fqr-expired-overlay"><IonIcon icon={timeOutline} /><p>QR unavailable</p><span>Please try again in a moment.</span></div>}
             </div>
-            {!isLoading && <div className={`fqr-timer ${expiresIn <= 60 ? 'fqr-timer--warning' : ''} ${isExpired ? 'fqr-timer--expired' : ''}`}><IonIcon icon={timeOutline} /><span>{isExpired ? 'Expired' : `Available for ${formatTime(expiresIn)}`}</span></div>}
+            {!isLoading && sessionStatus === 'ended' && <div className={`fqr-timer ${expiresIn <= 60 ? 'fqr-timer--warning' : ''} ${isExpired ? 'fqr-timer--expired' : ''}`}><IonIcon icon={timeOutline} /><span>{isExpired ? 'Expired' : `Available for ${formatTime(expiresIn)}`}</span></div>}
           </div>
           {sessionId && (
             <div style={{ marginTop: 16 }}>

@@ -957,6 +957,7 @@ ion-select {
 }
 
 .ai-route-map-overlay.maximized {
+  margin-top: 10px;
   top: 0;
   right: 0;
   bottom: 0;

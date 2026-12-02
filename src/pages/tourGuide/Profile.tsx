@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useHistory } from 'react-router-dom';
+import { updateProfile } from 'firebase/auth';
 import {
   IonContent,
   IonPage,
@@ -34,7 +35,7 @@ import {
   closeOutline,
   cameraOutline,
 } from 'ionicons/icons';
-import { doc, getDoc, setDoc } from 'firebase/firestore';
+import { doc, onSnapshot, setDoc } from 'firebase/firestore';
 import { firestore } from '../../firebase';
 import { useAuth } from '../../context/AuthContext';
 import './Profile.css';
@@ -99,7 +100,7 @@ interface UserProfile {
   age?: number | string;
   birthdate?: string | number;
   nationality?: string;
-  address?: string | { full?: string; region?: string; city?: string; district?: string; brgy?: string };
+  address?: string;
 }
 
 const Profile: React.FC = () => {
@@ -111,41 +112,40 @@ const Profile: React.FC = () => {
   // ── Load profile from Firestore ──────────────────────────────
   useEffect(() => {
     if (!currentUser) return;
-    const fetchProfile = async () => {
-      try {
-        let data: UserProfile = {};
-        const userSnap = await getDoc(doc(firestore, 'users', currentUser.uid));
-        if (userSnap.exists()) {
-          data = userSnap.data() as UserProfile;
-        }
+    let userData: UserProfile = {};
+    let guideData: Record<string, any> = {};
 
-        // Fallback to tourGuides if name missing
-        const hasName = data?.name?.firstname || data?.name?.surname;
-        if (!hasName) {
-          const guideSnap = await getDoc(doc(firestore, 'tourGuides', currentUser.uid));
-          if (guideSnap.exists()) {
-            const guideData = guideSnap.data();
-            data = {
-              ...data,
-              firstName: guideData['firstName'] || guideData['firstname'] || '',
-              lastName:  guideData['lastName']  || guideData['lastname']  || '',
-              phone:     guideData['phone']     || '',
-              photoUrl:  guideData['photoUrl']  || '',
-              email:     data.email || guideData['email'] || '',
-            };
-            if (!data.name) data.name = {};
-            if (!data.name.firstname && data.firstName) data.name.firstname = data.firstName;
-            if (!data.name.surname && data.lastName) data.name.surname = data.lastName;
-            if (!data.contactNumber && data.phone) data.contactNumber = data.phone;
-            if (!data.img && data.photoUrl) data.img = data.photoUrl;
-          }
-        }
-        setProfile(data);
-      } catch (err) {
-        console.error('Failed to load profile:', err);
+    const updateProfile = () => {
+      const data: UserProfile = { ...userData };
+      const hasName = data.name?.firstname || data.name?.surname;
+      if (!hasName) {
+        data.firstName = guideData['firstName'] || guideData['firstname'] || '';
+        data.lastName = guideData['lastName'] || guideData['lastname'] || '';
+        data.phone = guideData['phone'] || '';
+        data.photoUrl = guideData['photoUrl'] || '';
+        data.email = data.email || guideData['email'] || '';
+        data.name = data.name || {};
+        if (!data.name.firstname && data.firstName) data.name.firstname = data.firstName;
+        if (!data.name.surname && data.lastName) data.name.surname = data.lastName;
+        if (!data.contactNumber && data.phone) data.contactNumber = data.phone;
+        if (!data.img && data.photoUrl) data.img = data.photoUrl;
       }
+      setProfile(data);
     };
-    fetchProfile();
+
+    const unsubscribeUser = onSnapshot(doc(firestore, 'users', currentUser.uid), (snapshot) => {
+      userData = snapshot.exists() ? snapshot.data() as UserProfile : {};
+      updateProfile();
+    }, (err) => console.error('Failed to listen for user profile updates:', err));
+    const unsubscribeGuide = onSnapshot(doc(firestore, 'tourGuides', currentUser.uid), (snapshot) => {
+      guideData = snapshot.exists() ? snapshot.data() : {};
+      updateProfile();
+    }, (err) => console.error('Failed to listen for guide profile updates:', err));
+
+    return () => {
+      unsubscribeUser();
+      unsubscribeGuide();
+    };
   }, [currentUser]);
 
   // ── UI state ──────────────────────────────────────────────────
@@ -179,9 +179,7 @@ const Profile: React.FC = () => {
   const displayNationality = profile?.nationality || '';
   const displayAddress = typeof profile?.address === 'string'
     ? profile.address
-    : profile?.address?.full || [profile?.address?.region, profile?.address?.city, profile?.address?.district, profile?.address?.brgy]
-      .filter(Boolean)
-      .join(', ');
+    : '';
 
   const openEdit = () => {
     setFullName(displayName);
@@ -285,10 +283,7 @@ const Profile: React.FC = () => {
           age: ageValue,
           birthdate: birthdateValue,
           nationality: nationalityValue,
-          address: {
-            ...(typeof profile?.address === 'object' ? profile.address : {}),
-            full: addressValue,
-          },
+          address: addressValue,
           img: imgValue,
         },
         { merge: true }
@@ -309,6 +304,10 @@ const Profile: React.FC = () => {
         },
         { merge: true }
       );
+
+      await updateProfile(currentUser, {
+        displayName: fullNameValue,
+      });
 
       setProfile((prev) =>
         prev
@@ -581,8 +580,9 @@ const Profile: React.FC = () => {
                 className="edit-input"
                 type="email"
                 value={email}
-                onChange={(e) => setEmail(e.target.value)}
                 placeholder="Email"
+                readOnly
+                aria-readonly="true"
               />
             </div>
           </div>

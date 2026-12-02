@@ -30,7 +30,7 @@ import {
 } from 'ionicons/icons';
 import './History.css';
 import { useAuth } from '../../context/AuthContext';
-import { collection, query, where, orderBy, getDocs } from 'firebase/firestore';
+import { collection, query, where, onSnapshot } from 'firebase/firestore';
 import { firestore } from '../../firebase';
 
 const formatSessionDuration = (session: any) => {
@@ -113,53 +113,45 @@ const History: React.FC = () => {
   };
 
   useEffect(() => {
-    let cancelled = false;
-    const load = async () => {
-      if (!currentUser?.uid) return;
-      setLoading(true);
-      try {
-        const q = query(
-          collection(firestore, 'sessions'),
-          where('guideId', '==', currentUser.uid)
-        );
-        const snap = await getDocs(q);
-        if (cancelled) return;
+    if (!currentUser?.uid) return;
+    setLoading(true);
+    let rawSessions: { id: string; data: any }[] = [];
+    let reviewedKeys = new Set<string>();
 
-        const feedbackSnap = await getDocs(
-          query(collection(firestore, 'feedback'), where('guideId', '==', currentUser.uid))
-        );
-        const reviewedKeys = new Set(
-          feedbackSnap.docs.map((feedbackDoc) => {
-            const feedback = feedbackDoc.data() as any;
-            return `${feedback.sessionId}_${feedback.touristId}`;
-          })
-        );
-
-        const docs = snap.docs
-          .map(d => {
-            const data: any = d.data();
+    const rebuildSessions = () => {
+      const docs = rawSessions
+        .map(({ id, data }) => {
             const start = data.startTime ? new Date(data.startTime).getTime() : null;
             const end = data.endTime ? new Date(data.endTime).getTime() : null;
             const durationSeconds = typeof data.durationSeconds === 'number'
               ? data.durationSeconds
               : (start && end ? Math.max(0, Math.floor((end - start) / 1000)) : undefined);
 
+            const checkedInUids = new Set(
+              Array.isArray(data.checkedInUids) ? data.checkedInUids : [],
+            );
             const tourists = Array.isArray(data.tourists)
-              ? data.tourists.map((tourist: any) => ({
+              ? data.tourists
+                .filter((tourist: any) => checkedInUids.has(tourist.uid) || tourist.status === 'Checked-In')
+                .map((tourist: any) => ({
                   ...tourist,
-                  status: tourist.status || (reviewedKeys.has(`${d.id}_${tourist.uid}`) ? 'Reviewed' : 'Pending'),
+                  status: reviewedKeys.has(`${id}_${tourist.uid}`)
+                    ? 'Reviewed'
+                    : data.status === 'ended'
+                      ? 'Pending'
+                      : tourist.status || 'Pending',
                 }))
               : [];
 
             return {
-              id: d.id,
+              id,
               ...data,
               tourists,
               date: data.date || data.startTime || '',
               durationSeconds,
             };
           })
-          .filter((doc): doc is any => !!doc)
+          .filter((doc): doc is any => !!doc && doc.tourists.length > 0)
           .sort((a, b) => {
             const aTime = a.startTime ? new Date(a.startTime).getTime() : 0;
             const bTime = b.startTime ? new Date(b.startTime).getTime() : 0;
@@ -167,15 +159,39 @@ const History: React.FC = () => {
           });
 
         setSessions(docs);
-      } catch (err) {
-        console.error('[History] failed to load sessions from Firestore', err);
-        setSessions([]);
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
     };
-    load();
-    return () => { cancelled = true; };
+
+    const unsubscribeSessions = onSnapshot(
+      query(collection(firestore, 'sessions'), where('guideId', '==', currentUser.uid)),
+      (snapshot) => {
+        rawSessions = snapshot.docs.map((sessionDoc) => ({ id: sessionDoc.id, data: sessionDoc.data() }));
+        rebuildSessions();
+        setLoading(false);
+      },
+      (error) => {
+        console.error('[History] sessions listener failed:', error);
+        rawSessions = [];
+        rebuildSessions();
+        setLoading(false);
+      },
+    );
+
+    const unsubscribeFeedback = onSnapshot(
+      query(collection(firestore, 'feedback'), where('guideId', '==', currentUser.uid)),
+      (snapshot) => {
+        reviewedKeys = new Set(snapshot.docs.map((feedbackDoc) => {
+          const feedback = feedbackDoc.data() as any;
+          return `${feedback.sessionId}_${feedback.touristId}`;
+        }));
+        rebuildSessions();
+      },
+      (error) => console.error('[History] feedback listener failed:', error),
+    );
+
+    return () => {
+      unsubscribeSessions();
+      unsubscribeFeedback();
+    };
   }, [currentUser?.uid]);
 
   const formatDateTime = (iso?: string, includeSeconds = false) => {

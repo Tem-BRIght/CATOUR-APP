@@ -47,7 +47,7 @@ const OtherSelect: React.FC<OtherSelectProps> = ({
         id={`select-${label.toLowerCase()}`}
         fill="outline"
         expand="block"
-        className="other-select-trigger"
+        className={`other-select-trigger${value ? '' : ' placeholder-state'}`}
         onClick={() => setIsOpen(true)}
       >
         {selectedLabel}

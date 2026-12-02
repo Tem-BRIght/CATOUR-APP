@@ -15,17 +15,18 @@ import { getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { getFirestore, FieldValue } from 'firebase-admin/firestore';
 import { getMessaging } from 'firebase-admin/messaging';
+import { getStorage } from 'firebase-admin/storage';
 
 const GROQ_API_KEY = defineSecret('GROQ_API_KEY');
 const GROQ_API_ENDPOINT = process.env.GROQ_API_ENDPOINT?.trim() || 'https://api.groq.com/openai/v1/chat/completions';
 const GROQ_API_ENDPOINT_SOURCE = process.env.GROQ_API_ENDPOINT ? 'env' : 'default';
-const DEFAULT_MODEL = process.env.GROQ_MODEL?.trim() || 'llama-3.3-70b-versatile';
+const DEFAULT_MODEL = process.env.GROQ_MODEL?.trim() || 'openai/gpt-oss-20b';
 const FALLBACK_MODELS = [
-  'llama-3.1-8b-instant',
-  'llama3-70b-8192',
+  'openai/gpt-oss-120b',
+  'meta-llama/llama-4-scout-17b-16e-instruct',
   'llama3-8b-8192',
   'gemma2-9b-it',
-  'mixtral-8x7b-32768',
+  'qwen/qwen3-32b',
 ];
 const MAX_TOKENS_CAP = 1024;
 const ALLOWED_ROLES = new Set(['system', 'user', 'assistant']);
@@ -91,6 +92,23 @@ async function requireAdmin(callerUid: string, callerEmail: string): Promise<voi
   if (role !== 'admin' && role !== 'super-admin') {
     throw new HttpsError('permission-denied', 'Only admins may perform this action.');
   }
+}
+
+async function deleteUserOwnedData(uid: string): Promise<void> {
+  const bucket = getStorage().bucket();
+  await Promise.all([
+    bucket.file(`profilePics/${uid}.jpg`).delete({ ignoreNotFound: true }),
+  ]);
+
+  for (const collectionName of ['users', 'admins', 'tourGuides', 'favorites', 'notifications', 'aiGuideHistory']) {
+    await firestore.recursiveDelete(firestore.collection(collectionName).doc(uid));
+  }
+
+  const tickets = await firestore.collection('supportTickets').where('userId', '==', uid).get();
+
+  await Promise.all([
+    ...tickets.docs.map(ticket => firestore.recursiveDelete(ticket.ref)),
+  ]);
 }
 
 
@@ -207,6 +225,9 @@ export const createTourSessionSet = onCall<
 
     const setRef = firestore.collection('tourSessionSets').doc();
     const guideRef = firestore.collection('tourGuides').doc(data.guideId);
+    const guideSnap = await guideRef.get();
+    const guideData = guideSnap.exists ? guideSnap.data() || {} : {};
+    const guidePhotoUrl = guideData.photoUrl || guideData.img || guideData.photoURL || '';
     const batch = firestore.batch();
     const now = FieldValue.serverTimestamp();
 
@@ -221,6 +242,7 @@ export const createTourSessionSet = onCall<
     batch.set(setRef, {
       guideId: data.guideId,
       guideName: data.guideName || 'Tour Guide',
+      guidePhotoUrl,
       tourTypeId: data.tourTypeId,
       tourTypeName: data.tourTypeName || 'Tour',
       destinationIds: Array.isArray(data.destinationIds) ? data.destinationIds : [],
@@ -537,7 +559,7 @@ export const setEmailVerified = onCall<{ targetUid: string; verified: boolean },
     try {
       await getAuth().updateUser(targetUid, { emailVerified: verified });
       // Mirror the change in Firestore profile for consistency
-      await firestore.collection('users').doc(targetUid).update({ isEmailVerified: verified });
+      await firestore.collection('users').doc(targetUid).update({ emailVerified: verified });
       return { success: true };
     } catch (err: any) {
       logger.error('[setEmailVerified] update failed', { err, targetUid, verified });
@@ -563,10 +585,19 @@ export const deleteUserAccount = onCall<{ targetUid: string }, Promise<{ success
     if (!targetUid) {
       throw new HttpsError('invalid-argument', 'targetUid is required.');
     }
+      if (targetUid === request.auth.uid) {
+        throw new HttpsError('failed-precondition', 'You cannot delete your own admin account.');
+      }
 
     try {
-      const userDocRef = firestore.collection('users').doc(targetUid);
-      await firestore.recursiveDelete(userDocRef).catch(() => undefined);
+      const adminSnap = await firestore.collection('admins').doc(targetUid).get();
+
+      if (adminSnap.exists) {
+        await requireSuperAdmin(request.auth.uid, callerEmail);
+      }
+
+      await deleteUserOwnedData(targetUid);
+
       await getAuth().deleteUser(targetUid).catch((err: any) => {
         if (err?.code !== 'auth/user-not-found') throw err;
       });
@@ -577,6 +608,143 @@ export const deleteUserAccount = onCall<{ targetUid: string }, Promise<{ success
         return { success: true };
       }
       throw new HttpsError('internal', 'Failed to delete the user account.');
+    }
+  }
+);
+
+export const deleteSupportTicket = onCall<{ ticketId: string }, Promise<{ success: boolean }>>(
+  { region: 'us-central1', cors: true },
+  async (request) => {
+    if (!request.auth) {
+      throw new HttpsError('unauthenticated', 'You must be signed in.');
+    }
+
+    const callerEmail = (request.auth.token && (request.auth.token as any).email) || '';
+    await requireAdmin(request.auth.uid, callerEmail);
+
+    const ticketId = request.data?.ticketId?.trim();
+    if (!ticketId) {
+      throw new HttpsError('invalid-argument', 'ticketId is required.');
+    }
+
+    try {
+      await firestore.recursiveDelete(firestore.collection('supportTickets').doc(ticketId));
+      return { success: true };
+    } catch (err) {
+      logger.error('[deleteSupportTicket] delete failed', { err, ticketId });
+      throw new HttpsError('internal', 'Failed to delete the support ticket.');
+    }
+  }
+);
+
+export const cancelSessionByAdmin = onCall<
+  { sessionId: string; reason?: string },
+  Promise<{ success: boolean }>
+>(
+  { region: 'us-central1', cors: true },
+  async (request) => {
+    if (!request.auth) {
+      throw new HttpsError('unauthenticated', 'You must be signed in.');
+    }
+    const callerEmail = (request.auth.token && (request.auth.token as any).email) || '';
+    await requireAdmin(request.auth.uid, callerEmail);
+
+    const sessionId = request.data?.sessionId?.trim();
+    const reason = request.data?.reason?.trim() || 'Cancelled by admin';
+    if (!sessionId) throw new HttpsError('invalid-argument', 'sessionId is required.');
+
+    try {
+      const sessionRef = firestore.collection('sessions').doc(sessionId);
+      let destinationName = 'Tour';
+      let guideName = 'Tour Guide';
+      await firestore.runTransaction(async transaction => {
+        const sessionSnap = await transaction.get(sessionRef);
+        if (!sessionSnap.exists) throw new HttpsError('not-found', 'Session not found.');
+        const session = sessionSnap.data() as any;
+        if (session.status !== 'pending' && session.status !== 'active') {
+          throw new HttpsError('failed-precondition', `Cannot cancel a ${session.status} session.`);
+        }
+        destinationName = session.destinationName || destinationName;
+        guideName = session.guideName || guideName;
+        const now = new Date().toISOString();
+        transaction.update(sessionRef, {
+          status: 'Cancelled',
+          cancelReason: reason,
+          cancelledAt: now,
+          endTime: now,
+          updatedAt: now,
+        });
+      });
+
+      await firestore.collection('activityLog').add({
+        type: 'cancelled',
+        title: `Tour Cancelled: ${destinationName}`,
+        sessionId,
+        timestamp: FieldValue.serverTimestamp(),
+        extra: { destinationName, guideName, status: 'Cancelled', reason },
+      });
+      return { success: true };
+    } catch (err: any) {
+      if (err instanceof HttpsError) throw err;
+      logger.error('[cancelSessionByAdmin] cancellation failed', { err, sessionId });
+      throw new HttpsError('internal', 'Failed to cancel the session.');
+    }
+  }
+);
+
+export const deleteDestinationReview = onCall<
+  { destinationId: string; reviewId: string },
+  Promise<{ success: boolean }>
+>(
+  { region: 'us-central1', cors: true },
+  async (request) => {
+    if (!request.auth) {
+      throw new HttpsError('unauthenticated', 'You must be signed in.');
+    }
+    const callerEmail = (request.auth.token && (request.auth.token as any).email) || '';
+    const callerRole = await requireAdminRole(request.auth.uid, callerEmail).catch(() => null);
+
+    const destinationId = request.data?.destinationId?.trim();
+    const reviewId = request.data?.reviewId?.trim();
+    if (!destinationId || !reviewId) {
+      throw new HttpsError('invalid-argument', 'destinationId and reviewId are required.');
+    }
+
+    try {
+      const destinationRef = firestore.collection('destinations').doc(destinationId);
+      const reviewRef = destinationRef.collection('reviews').doc(reviewId);
+      await firestore.runTransaction(async transaction => {
+        const reviewSnap = await transaction.get(reviewRef);
+        if (!reviewSnap.exists) return;
+        if (callerRole === null && reviewSnap.data()?.userId !== request.auth?.uid) {
+          throw new HttpsError('permission-denied', 'You can only delete your own review.');
+        }
+
+        const destinationSnap = await transaction.get(destinationRef);
+        const reviewsSnap = await transaction.get(destinationRef.collection('reviews'));
+        const remaining = reviewsSnap.docs.filter(review => review.id !== reviewId);
+        const ratingTotal = remaining.reduce((sum, review) => {
+          const value = Number(review.data().overallRating || 0);
+          return sum + (Number.isFinite(value) ? value : 0);
+        }, 0);
+
+        transaction.delete(reviewRef);
+        if (destinationSnap.exists) {
+          transaction.update(destinationRef, {
+            reviewCount: remaining.length,
+            rating: remaining.length ? Number((ratingTotal / remaining.length).toFixed(1)) : 0,
+          });
+        }
+
+        const userId = reviewSnap.data()?.userId;
+        if (typeof userId === 'string' && userId) {
+          transaction.delete(firestore.collection('users').doc(userId).collection('reviews').doc(destinationId));
+        }
+      });
+      return { success: true };
+    } catch (err) {
+      logger.error('[deleteDestinationReview] delete failed', { err, destinationId, reviewId });
+      throw new HttpsError('internal', 'Failed to delete the destination review.');
     }
   }
 );
@@ -703,6 +871,124 @@ export const createUserByAdmin = onCall<
   }
 );
 
+interface UpdateUserByAdminRequest {
+  targetUid: string;
+  email: string;
+  firstname: string;
+  surname: string;
+  suffix?: string;
+  nickname?: string;
+  address?: string;
+  gender?: string;
+  dateOfBirth?: string;
+  nationality?: string;
+  religion?: string;
+  emailVerified?: boolean;
+}
+
+export const updateUserByAdmin = onCall<
+  UpdateUserByAdminRequest,
+  Promise<{ success: boolean }>
+>(
+  { region: 'us-central1', cors: true },
+  async (request) => {
+    if (!request.auth) {
+      throw new HttpsError('unauthenticated', 'You must be signed in.');
+    }
+
+    const callerEmail = (request.auth.token && (request.auth.token as any).email) || '';
+    await requireSuperAdmin(request.auth.uid, callerEmail);
+
+    const data = request.data || {};
+    const targetUid = data.targetUid?.trim();
+    const email = data.email?.trim().toLowerCase();
+    const firstname = data.firstname?.trim();
+    const surname = data.surname?.trim();
+    if (!targetUid || !email || !firstname || !surname) {
+      throw new HttpsError('invalid-argument', 'User ID, email, first name, and surname are required.');
+    }
+
+    try {
+      await getAuth().updateUser(targetUid, {
+        email,
+        displayName: `${firstname} ${surname}`,
+        emailVerified: !!data.emailVerified,
+      });
+
+      const isFullyRegistered = !!(
+        firstname && surname && email && data.address?.trim() &&
+        data.gender?.trim() && data.dateOfBirth?.trim() &&
+        data.nationality?.trim() && data.religion?.trim()
+      );
+      await firestore.collection('users').doc(targetUid).set({
+        name: { firstname, surname, suffix: data.suffix || '' },
+        nickname: data.nickname || firstname,
+        email,
+        address: data.address?.trim() || '',
+        gender: data.gender || '',
+        dateOfBirth: data.dateOfBirth || '',
+        nationality: data.nationality || '',
+        religion: data.religion || '',
+        emailVerified: !!data.emailVerified,
+        isFullyRegistered,
+        updatedAt: new Date().toISOString(),
+      }, { merge: true });
+
+      return { success: true };
+    } catch (err: any) {
+      logger.error('[updateUserByAdmin] update failed', { err, targetUid });
+      if (err?.code === 'auth/user-not-found') {
+        throw new HttpsError('not-found', 'Target user not found.');
+      }
+      if (err?.code === 'auth/email-already-exists') {
+        throw new HttpsError('already-exists', 'A user with this email already exists.');
+      }
+      throw new HttpsError('internal', 'Failed to update the user account.');
+    }
+  }
+);
+
+export const updateGuideByAdmin = onCall<
+  { targetUid: string; email: string; firstName: string; lastName: string },
+  Promise<{ success: boolean }>
+>(
+  { region: 'us-central1', cors: true },
+  async (request) => {
+    if (!request.auth) {
+      throw new HttpsError('unauthenticated', 'You must be signed in.');
+    }
+
+    const callerEmail = (request.auth.token && (request.auth.token as any).email) || '';
+    await requireSuperAdmin(request.auth.uid, callerEmail);
+
+    const data = request.data || {};
+    const targetUid = data.targetUid?.trim();
+    const email = data.email?.trim().toLowerCase();
+    const firstName = data.firstName?.trim();
+    const lastName = data.lastName?.trim();
+    if (!targetUid || !email || !firstName || !lastName) {
+      throw new HttpsError('invalid-argument', 'Guide ID, email, first name, and last name are required.');
+    }
+
+    try {
+      await getAuth().updateUser(targetUid, {
+        email,
+        displayName: `${firstName} ${lastName}`,
+      });
+      return { success: true };
+    } catch (err: any) {
+      logger.error('[updateGuideByAdmin] update failed', { err, targetUid });
+      if (err?.code === 'auth/user-not-found') {
+        throw new HttpsError('not-found', 'Target guide account not found.');
+      }
+      if (err?.code === 'auth/email-already-exists') {
+        throw new HttpsError('already-exists', 'A user with this email already exists.');
+      }
+      throw new HttpsError('internal', 'Failed to update the guide account.');
+    }
+  }
+);
+
 export const getUserAuth = onCall<{ targetUid: string }, Promise<{ emailVerified: boolean }>>(
   { region: 'us-central1', cors: true },
   async (request) => {
@@ -745,14 +1031,7 @@ export const permanentlyDeleteScheduledUsers = onSchedule(
     for (const userDoc of due.docs) {
       const uid = userDoc.id;
       try {
-        await firestore.recursiveDelete(userDoc.ref);
-        for (const ref of [
-          firestore.collection('favorites').doc(uid),
-          firestore.collection('notifications').doc(uid),
-          firestore.collection('aiGuideHistory').doc(uid),
-        ]) {
-          await ref.delete().catch(() => undefined);
-        }
+        await deleteUserOwnedData(uid);
         await getAuth().deleteUser(uid);
         logger.info('[permanentlyDeleteScheduledUsers] deleted account', { uid });
       } catch (err: any) {

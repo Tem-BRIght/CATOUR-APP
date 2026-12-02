@@ -24,6 +24,7 @@ export function isPermissionDeniedError(error: unknown): boolean {
 export function getErrorMessage(error: unknown): string {
   if (error instanceof Error) return error.message;
   if (typeof error === 'string') return error;
+  if (error === undefined) return 'undefined';
   try {
     const s = JSON.stringify(error);
     return s === undefined ? 'Unknown error' : s;

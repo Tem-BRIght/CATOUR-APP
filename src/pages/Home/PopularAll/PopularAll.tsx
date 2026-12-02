@@ -7,13 +7,13 @@ import {
   IonGrid, IonRow, IonCol,
 } from '@ionic/react';
 import { useHistory } from 'react-router-dom';
-import { collection, getDocs, limit, orderBy, query } from 'firebase/firestore';
+import { collection, limit, onSnapshot, orderBy, query } from 'firebase/firestore';
 import { firestore } from '../../../firebase';
 import {
   star, location, heart, heartOutline, funnelOutline, close,
 } from 'ionicons/icons';
 import { useAuth } from '../../../context/AuthContext';
-import { fetchPopularDestinations } from '../../../services/destinationService';
+import { subscribePopularDestinations } from '../../../services/destinationService';
 import { toggleFavorite, subscribeFavoriteIds } from '../../../services/favoritesService';
 import { useUserLocation } from '../../../services/useUserLocation';
 import { formatDistance } from '../../../services/distance';
@@ -36,18 +36,21 @@ const PopularAll: React.FC = () => {
   const [sortBy, setSortBy]             = useState<'popular' | 'rating' | 'distance' | 'name'>('popular');
   const [showSort, setShowSort]         = useState(false);
 
-  // ── Load destinations + visit ranks ──────────────────────────────────────
+  // ── Real-time destinations ───────────────────────────────────────────────
   useEffect(() => {
-    (async () => {
-      try {
-        const [data, visitsSnap] = await Promise.all([
-          fetchPopularDestinations(),
-          getDocs(query(collection(firestore, 'visits'), orderBy('createdAt', 'desc'), limit(500))),
-        ]);
+    const unsubscribe = subscribePopularDestinations(data => {
+      setDestinations(data ?? []);
+      setLoading(false);
+    });
 
-        setDestinations(data ?? []);
+    return () => unsubscribe();
+  }, []);
 
-        // Build rank map
+  // ── Real-time visit ranks ────────────────────────────────────────────────
+  useEffect(() => {
+    const unsubscribe = onSnapshot(
+      query(collection(firestore, 'visits'), orderBy('createdAt', 'desc'), limit(500)),
+      visitsSnap => {
         const countMap = new Map<string, number>();
         visitsSnap.forEach(d => {
           const name: string = (d.data() as any).destinationTop ?? '';
@@ -57,12 +60,11 @@ const PopularAll: React.FC = () => {
         const rankMap = new Map<string, number>();
         ranked.forEach(([name], i) => rankMap.set(name, i + 1));
         setVisitRanks(rankMap);
-      } catch (err) {
-        console.error(err);
-      } finally {
-        setLoading(false);
-      }
-    })();
+      },
+      error => console.error('[PopularAll] visit ranks listener error:', error),
+    );
+
+    return () => unsubscribe();
   }, []);
 
   // ── Real-time favorites ──────────────────────────────────────────────────

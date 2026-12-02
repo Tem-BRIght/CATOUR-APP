@@ -35,6 +35,11 @@ const SignUP1: React.FC = () => {
       setShowAlert(true);
       return;
     }
+    if (!noSuffix && !suffix.trim()) {
+      setAlertMessage('Please enter a suffix or select None.');
+      setShowAlert(true);
+      return;
+    }
     updateSignupData({
       firstName: FirstName,
       surname:   surname,
@@ -45,8 +50,8 @@ const SignUP1: React.FC = () => {
 
   return (
     <IonPage>
-      <IonContent className="login-content" fullscreen>
-        <IonToolbar>
+      <IonContent className="login-content signup-page" fullscreen>
+        <IonToolbar className="signup-toolbar">
           <IonButtons slot="start">
             <IonBackButton defaultHref="/login"/>
           </IonButtons>
@@ -113,7 +118,14 @@ const SignUP1: React.FC = () => {
                 disabled={noSuffix}
               />
               <div className="checkbox-row">
-                <IonCheckbox checked={noSuffix} onIonChange={(e) => setNoSuffix(e.detail.checked)} />
+                <IonCheckbox
+                  checked={noSuffix}
+                  onIonChange={(e) => {
+                    const checked = e.detail.checked;
+                    setNoSuffix(checked);
+                    if (checked) setSuffix('');
+                  }}
+                />
                 <label className="checkbox-label">None</label>
               </div>
             </IonItem>

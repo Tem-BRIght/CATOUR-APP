@@ -209,7 +209,6 @@ const ProximityAITalkingOverlay: React.FC = () => {
       originX: routeMapPosition.x,
       originY: routeMapPosition.y,
     };
-    event.preventDefault();
   };
 
   const handleRouteMapDragMove = (event: React.PointerEvent<HTMLDivElement>) => {
@@ -260,7 +259,6 @@ const ProximityAITalkingOverlay: React.FC = () => {
       ];
 
   const handlePressStart = (e: React.PointerEvent) => {
-    if (e.cancelable) e.preventDefault();
     if (micListening) return;
     if (!micSupported) {
       setMicError('Voice input is not supported on this device.');
@@ -291,8 +289,6 @@ const ProximityAITalkingOverlay: React.FC = () => {
   };
 
   const handlePressEnd = async (e: React.PointerEvent) => {
-    if (e.cancelable) e.preventDefault();
-
     const shouldCancel = dragCancel && holdStartRef.current && micListening;
     holdStartRef.current = null;
     setDragCancel(false);
@@ -508,6 +504,22 @@ const ProximityAITalkingOverlay: React.FC = () => {
               </>
             )}
           </div>
+        )}
+
+        {!routeMapOpen && routeDestination && (
+          <button
+            className="ai-route-map-reopen"
+            type="button"
+            aria-label="Reopen route map"
+            onClick={() => {
+              setRouteMapOpen(true);
+              setRouteMapMinimized(false);
+              setRouteMapMaximized(false);
+            }}
+          >
+            <IonIcon icon={mapOutline} />
+            <span>Map</span>
+          </button>
         )}
       </div>
     </>

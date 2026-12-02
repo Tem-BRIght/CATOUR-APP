@@ -7,7 +7,7 @@
 
 import {
   collection, doc,
-  addDoc, updateDoc, getDocs, writeBatch,
+  addDoc, setDoc, updateDoc, getDocs, writeBatch,
   query, orderBy, limit, onSnapshot,
   serverTimestamp, Timestamp,
   Unsubscribe,
@@ -107,6 +107,7 @@ export interface AppNotification {
   reviewId?:      string;
   replyId?:       string;
   ticketId?:     string;
+  chatId?:        string; // chats/{sessionId}_{touristId} — set on new-chat messages
 }
 
 // ── Firestore refs ────────────────────────────────────────────────────────────
@@ -151,6 +152,7 @@ export function subscribeNotifications(
           reviewId:       data.reviewId      ?? undefined,
           replyId:        data.replyId       ?? undefined,
           ticketId:       data.ticketId     ?? undefined,
+          chatId:         data.chatId        ?? undefined,
         };
       });
       onChange(items);
@@ -258,22 +260,30 @@ export async function createNotification({
   title,
   message,
   link = '',
+  dedupeKey,
 }: {
   userId: string;
   type: NotifType;
   title: string;
   message: string;
   link?: string;
+  dedupeKey?: string;
 }): Promise<void> {
   try {
-    await addDoc(itemsCol(userId), {
+    const notificationData = {
       type,
       title,
       message,
       link,
       unread: true,
       createdAt: serverTimestamp(),
-    });
+    };
+    if (dedupeKey) {
+      const safeId = dedupeKey.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 140);
+      await setDoc(doc(itemsCol(userId), safeId), notificationData, { merge: true });
+    } else {
+      await addDoc(itemsCol(userId), notificationData);
+    }
   } catch (err) {
     console.error('[notificationsService] createNotification failed:', err);
   }

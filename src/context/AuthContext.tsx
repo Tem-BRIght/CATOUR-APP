@@ -102,6 +102,26 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         });
         return;
       }
+
+      // Let returning users leave the splash immediately while the profile
+      // documents refresh in the background. The server result below still
+      // remains authoritative for role and account status.
+      const cached = readCachedAuthRole(user.uid);
+      if (cached) {
+        setState({
+          currentUser: user,
+          user,
+          role: cached.role,
+          status: cached.status,
+          mustChangePassword: cached.mustChangePassword,
+          authError: false,
+          isAuthenticated: true,
+          authLoading: false,
+          isLoading: false,
+          logout,
+        });
+      }
+
       try {
         const [userSnap, guideSnap] = await Promise.all([
           getDoc(doc(firestore, 'users', user.uid)),
@@ -145,7 +165,6 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         });
       } catch (error) {
         console.error('[AuthContext] Error fetching user role:', error);
-        const cached = readCachedAuthRole(user.uid);
         if (cached && (typeof navigator === 'undefined' || navigator.onLine === false)) {
           setState({
             currentUser: user,
@@ -213,6 +232,53 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     return () => {
       window.clearInterval(intervalId);
       document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [state.currentUser, state.role]);
+
+  // Firebase does not push emailVerified changes to an existing User object.
+  // Refresh it periodically and when the app becomes active so profile badges
+  // and verification-gated actions update without a full reload.
+  useEffect(() => {
+    const currentUser = state.currentUser;
+    if (!currentUser) return;
+
+    let active = true;
+    const refreshVerification = async () => {
+      if (currentUser.emailVerified) return;
+      try {
+        await currentUser.reload();
+        if (!active) return;
+        const refreshedUser = auth.currentUser;
+        if (!refreshedUser) return;
+
+        setState(previous => ({
+          ...previous,
+          currentUser: refreshedUser,
+          user: refreshedUser,
+        }));
+
+        if (refreshedUser.emailVerified) {
+          const collectionName = state.role === 'tourguide' ? 'tourGuides' : 'users';
+          await setDoc(doc(firestore, collectionName, refreshedUser.uid), {
+            emailVerified: true,
+            updatedAt: serverTimestamp(),
+          }, { merge: true });
+        }
+      } catch (error) {
+        console.debug('[AuthContext] Email verification refresh unavailable:', error);
+      }
+    };
+
+    const intervalId = window.setInterval(() => { void refreshVerification(); }, 30_000);
+    const handleResume = () => { void refreshVerification(); };
+    window.addEventListener('focus', handleResume);
+    document.addEventListener('visibilitychange', handleResume);
+
+    return () => {
+      active = false;
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', handleResume);
+      document.removeEventListener('visibilitychange', handleResume);
     };
   }, [state.currentUser, state.role]);
 

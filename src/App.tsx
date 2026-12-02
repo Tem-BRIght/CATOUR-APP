@@ -56,7 +56,6 @@ import Tourguidefeedback from './pages/TourSession/Tourguidefeedback/TourGuideFe
 import About             from './pages/Settings/About';
 import Permissions       from './pages/Settings/Permissions';
 import Help              from './pages/Settings/Help';
-import ReportProblem     from './pages/Settings/ReportProblem/ReportProblem';
 import ContactSupport    from './pages/Settings/ContactSupport/ContactSupport';
 import SupportChat       from './pages/Settings/ContactSupport/SupportChat';
 import Terms             from './pages/Settings/Terms/Terms';
@@ -80,6 +79,7 @@ import TouristChangepass     from './pages/tourGuide/ChangePassword';
 import TourGuideAnalytics    from './pages/tourGuide/Analytics';
 // ── Tour Session (tourist view) ───────────────────────────────────────────────
 import TourSession           from './pages/TourSession/TourSession';
+import TouristChat           from './pages/TourSession/TouristChat';
 
 /* Core CSS required for Ionic components to work properly */
 import '@ionic/react/css/core.css';
@@ -107,6 +107,7 @@ import { Capacitor } from '@capacitor/core';
 import { GoogleAuth } from '@codetrix-studio/capacitor-google-auth';
 import React, { useEffect } from 'react';
 import ErrorBoundary from './components/ErrorBoundary';
+import OfflineBanner from './components/OfflineBanner';
 
 setupIonicReact();
 
@@ -177,6 +178,7 @@ const App: React.FC = () => {
     <SignupProvider>
       <ErrorBoundary>
         <IonApp>
+          <OfflineBanner />
           <IonReactRouter>
             <ProximityAIProvider>
             <IonRouterOutlet>
@@ -219,7 +221,6 @@ const App: React.FC = () => {
             <ProtectedRoute exact path="/settings/about" component={About}             allowedRole="user" />
             <ProtectedRoute exact path="/settings/permissions" component={Permissions} allowedRole="user" />
             <ProtectedRoute exact path="/settings/help"  component={Help}              allowedRole="user" />
-            <ProtectedRoute exact path="/settings/report-problem" component={ReportProblem} allowedRole="user" />
             <ProtectedRoute exact path="/settings/contact-support" component={ContactSupport} allowedRole="user" />
             <ProtectedRoute exact path="/support-chat/:ticketId" component={SupportChat} allowedRole="user" />
             <ProtectedRoute exact path="/settings/terms"          component={Terms}             allowedRole="user" />
@@ -239,6 +240,7 @@ const App: React.FC = () => {
 
             {/* ── Tour Session (tourist view) ────────────────────────────────── */}
             <ProtectedRoute exact path="/tour-session/:sessionId"   component={TourSession}      allowedRole="user" />
+            <ProtectedRoute exact path="/tour-chat/:sessionId"      component={TouristChat}      allowedRole="user" />
             <ProtectedRoute exact path="/feedback/:sessionId" component={Tourguidefeedback} allowedRole="user" />
             <Route exact path="/reviews/:sessionId?/:guideId?" component={Reviews} />
 

@@ -10,7 +10,7 @@ import {
 import { useHistory, useLocation } from 'react-router-dom';
 import './maps.css';
 
-import { LoadScript, GoogleMap, MarkerF, InfoWindow } from '@react-google-maps/api';
+import { DirectionsRenderer, GoogleMap, MarkerF, InfoWindow, useJsApiLoader } from '@react-google-maps/api';
 
 import { fetchDestinationById, fetchDestinations, searchCachedDestinations, hasCachedDestinations } from '../../services/destinationService';
 import { isOffline } from '../../services/destinationService';
@@ -38,16 +38,35 @@ const resolveCoords = (dest: any): { lat: number; lng: number } | null => {
   return { lat: Number(lat), lng: Number(lng) };
 };
 
+const DESTINATION_PIN_SVG = `
+<svg width="40" height="50" viewBox="0 0 40 50" xmlns="http://www.w3.org/2000/svg">
+  <path d="M20 1C9.5 1 1 9.4 1 19.7 1 33.6 20 49 20 49s19-15.4 19-29.3C39 9.4 30.5 1 20 1z"
+        fill="#1555ad" stroke="#ffffff" stroke-width="2.5"/>
+  <circle cx="20" cy="19.5" r="9" fill="#ffffff"/>
+  <path d="M20 14.2c-2.8 0-5 2.2-5 5 0 3.7 5 9 5 9s5-5.3 5-9c0-2.8-2.2-5-5-5zm0 6.8a1.8 1.8 0 110-3.6 1.8 1.8 0 010 3.6z"
+        fill="#1555ad"/>
+</svg>`.trim();
+
+const DESTINATION_PIN_ICON = `data:image/svg+xml;charset=UTF-8,${encodeURIComponent(DESTINATION_PIN_SVG)}`;
+
 const MapPage: React.FC<{ destinationId?: string }> = ({ destinationId }) => {
   const history = useHistory();
   const routerLocation = useLocation();
   const { coords } = useUserLocation();
+  const googleMaps = (globalThis as typeof globalThis & {
+    google?: { maps?: typeof google.maps };
+  }).google?.maps;
+  const { isLoaded: mapsLoaded, loadError: mapsLoadError } = useJsApiLoader({
+    id: 'catour-google-maps-script',
+    googleMapsApiKey: import.meta.env.VITE_GOOGLE_MAPS_API_KEY,
+  });
 
   const mapRef = useRef<google.maps.Map | null>(null);
   const [mapCenter, setMapCenter] = useState<{ lat: number; lng: number }>({ lat: 14.5995, lng: 120.9842 });
   const [mapZoom, setMapZoom] = useState(13);
   const [mapReady, setMapReady] = useState(false);
   const [mapLoadError, setMapLoadError] = useState(false);
+  const [directions, setDirections] = useState<google.maps.DirectionsResult | null>(null);
   const [selectedMarkerId, setSelectedMarkerId] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const resultsRef = useRef<HTMLDivElement>(null);
@@ -229,6 +248,10 @@ const MapPage: React.FC<{ destinationId?: string }> = ({ destinationId }) => {
   }, []);
 
   useEffect(() => {
+    if (mapsLoadError) setMapLoadError(true);
+  }, [mapsLoadError]);
+
+  useEffect(() => {
     if (mapReady) return;
     const timer = window.setTimeout(() => setMapLoadError(true), 12000);
     return () => window.clearTimeout(timer);
@@ -236,8 +259,8 @@ const MapPage: React.FC<{ destinationId?: string }> = ({ destinationId }) => {
 
   const retryMap = () => {
     setMapLoadError(false);
-    window.location.reload();
-  };
+    location.reload();
+  };  
 
   const handleMarkerClick = (dest: Destination) => {
     const destCoords = resolveCoords(dest);
@@ -286,7 +309,10 @@ const MapPage: React.FC<{ destinationId?: string }> = ({ destinationId }) => {
   };
 
   const handleGoClick = (dest: Destination) =>
-    history.push(`/destination/${dest.id}`, dest);
+    history.push(`/destination/${dest.id}`, {
+      ...dest,
+      returnTo: '/maps',
+    });
 
   const clearSearch = () => {
     if (blurTimerRef.current) clearTimeout(blurTimerRef.current);
@@ -353,11 +379,7 @@ const MapPage: React.FC<{ destinationId?: string }> = ({ destinationId }) => {
       <div className="map-page-wrapper">
 
           <div className="map-container">
-            <LoadScript
-              googleMapsApiKey={import.meta.env.VITE_GOOGLE_MAPS_API_KEY}
-              loadingElement={<div style={{ display: 'none' }} />}
-              onError={() => setMapLoadError(true)}
-            >
+            {mapsLoaded && (
               <GoogleMap
                 mapContainerStyle={{ height: '100%', width: '100%' }}
                 center={mapCenter}
@@ -392,6 +414,13 @@ const MapPage: React.FC<{ destinationId?: string }> = ({ destinationId }) => {
                   />
                 )}
 
+                {directions && (
+                  <DirectionsRenderer
+                    directions={directions}
+                    options={{ suppressMarkers: true }}
+                  />
+                )}
+
                 {displayedDestinations.map((dest) => {
                   const c = resolveCoords(dest);
                   if (!c) return null;
@@ -399,6 +428,11 @@ const MapPage: React.FC<{ destinationId?: string }> = ({ destinationId }) => {
                     <MarkerF
                       key={dest.id}
                       position={c}
+                      icon={googleMaps ? {
+                        url: DESTINATION_PIN_ICON,
+                        scaledSize: new googleMaps.Size(38, 48),
+                        anchor: new googleMaps.Point(19, 46),
+                      } : undefined}
                       onClick={() => handleMarkerClick(dest)}
                     />
                   );
@@ -419,7 +453,7 @@ const MapPage: React.FC<{ destinationId?: string }> = ({ destinationId }) => {
 
                 
               </GoogleMap>
-            </LoadScript>
+            )}
             {mapLoadError && !mapReady && (
               <div className="map-loading map-load-error">
                 <p>Map unavailable on this connection.</p>

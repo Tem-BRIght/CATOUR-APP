@@ -20,6 +20,13 @@ export interface ErrorReport {
 
 let _uid: string | null = null;
 
+function isExternalPerformanceError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  const stack = error instanceof Error ? error.stack ?? '' : '';
+  return message.includes("Cannot read properties of undefined (reading 'startTime')")
+    && (stack.includes('reportAllChanges') || stack.includes('web-vitals'));
+}
+
 /** Set the current user ID for error reports (call after auth). */
 export function setErrorReportingUser(uid: string | null) {
   _uid = uid;
@@ -33,6 +40,8 @@ export async function reportError(
   error: unknown,
   context?: { component?: string; extra?: Record<string, unknown> },
 ): Promise<void> {
+  if (isExternalPerformanceError(error)) return;
+
   try {
     const errObj = error instanceof Error ? error : new Error(String(error));
     const report: ErrorReport = {
@@ -60,11 +69,19 @@ export async function reportError(
  */
 export function installGlobalErrorHandlers() {
   window.addEventListener('unhandledrejection', (event) => {
+    if (isExternalPerformanceError(event.reason)) {
+      event.preventDefault();
+      return;
+    }
     console.error('[unhandledrejection]', event.reason);
     reportError(event.reason, { component: 'unhandledrejection' });
   });
 
   window.addEventListener('error', (event) => {
+    if (event.message.includes("Cannot read properties of undefined (reading 'startTime')")) {
+      event.preventDefault();
+      return;
+    }
     console.error('[globalError]', event.message, event.filename, event.lineno);
     reportError(new Error(event.message), {
       component: 'globalError',

@@ -1,6 +1,6 @@
 // Tour.tsx
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   IonPage,
   IonHeader,
@@ -37,14 +37,14 @@ import {
 } from 'ionicons/icons';
 import { useAuth } from '../../../context/AuthContext';
 import {
-  getTourTypesWithSchedules,
+  subscribeTourTypesWithSchedules,
   getUpcomingSlotsForTourType,
   joinTour,
   checkTourBookingConflict,
   TourTypeWithSchedules,
   UpcomingSlotGroup,
 } from '../../../services/tourScheduleService';
-import { cancelJoinedSession, subscribeUserJoinedSessions } from '../../../services/sessionService';
+import { cancelJoinedSession, getSession, subscribeUserJoinedSessions } from '../../../services/sessionService';
 import type { TourSession } from '../../../services/sessionService';
 import { getFeedback, GuideFeedbackDoc } from '../../../services/feedbackService';
 import { firestore } from '../../../firebase';
@@ -192,33 +192,70 @@ const TourPage: React.FC = () => {
   // getTourTypesWithSchedules() filters to today-only at the source.
   const [joinedSessions, setJoinedSessions] = useState<TourSession[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
+  const rememberedSessionIdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     if (!user?.uid) return;
+    setJoinedSessions([]);
+    setHistoryLoading(true);
+    let cancelled = false;
     const unsubscribe = subscribeUserJoinedSessions(user.uid, (sessions) => {
+      // Plain replace: the service already guards transient empty snapshots
+      // that arrive before the primary sessions query has delivered. Keeping
+      // rows that are absent from the incoming list (the old merge below) is
+      // what left a cancelled reservation permanently stuck on "Reserved" —
+      // and since the availability modal's conflict check reads this same
+      // state, the CONFLICT badge also never cleared after a successful
+      // cancel. The checked-in localStorage rows are restored separately by
+      // loadRememberedSessions, so nothing real is lost by replacing here.
       setJoinedSessions(sessions);
       setHistoryLoading(false);
     });
-    return () => unsubscribe();
+
+    const loadRememberedSessions = async () => {
+      try {
+        const storageKey = `catour:checked-in-sessions:${user.uid}`;
+        const stored = JSON.parse(localStorage.getItem(storageKey) || '[]') as string[];
+        rememberedSessionIdsRef.current = new Set(stored);
+        const remembered = (await Promise.all(stored.map((id) => getSession(id))))
+          .filter((session): session is TourSession => !!session);
+        if (cancelled || remembered.length === 0) return;
+
+        setJoinedSessions((current) => {
+          const existingIds = new Set(current.map((session) => session.sourceSessionId || session.id));
+          const missing = remembered.filter((session) => !existingIds.has(session.id));
+          return missing.length > 0 ? [...missing, ...current] : current;
+        });
+        setHistoryLoading(false);
+      } catch {
+        // The live subscription remains the primary history source.
+      }
+    };
+
+    void loadRememberedSessions();
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
   }, [user?.uid]);
 
   // ── Load data ────────────────────────────────────────────────────────────
 
-  const loadData = async () => {
-    setLoading(true);
-    try {
-      const data = await getTourTypesWithSchedules();
-      setTourTypes(data);
-    } catch (err) {
-      console.error('Failed to load tours:', err);
-      setToastMsg('Could not load tours.');
-    } finally {
-      setLoading(false);
-    }
-  };
-
   useEffect(() => {
-    loadData();
+    setLoading(true);
+    const unsubscribe = subscribeTourTypesWithSchedules(
+      (data) => {
+        setTourTypes(data);
+        setLoading(false);
+      },
+      (error) => {
+        console.error('Failed to listen for tours:', error);
+        setToastMsg('Could not load tours.');
+        setLoading(false);
+      },
+    );
+
+    return () => unsubscribe();
   }, []);
 
   // Load "Upcoming Tours" (future-dated slots) whenever a tour type's
@@ -263,7 +300,6 @@ const TourPage: React.FC = () => {
       setToastMsg('You joined the tour! Check your joined tour below.');
       setActiveSlotsTypeId(null);
       setSelectedSegment('history');
-      await loadData();
       if (activeSlotsTypeId) {
         getUpcomingSlotsForTourType(activeSlotsTypeId)
           .then(setUpcomingGroups)
@@ -282,8 +318,11 @@ const TourPage: React.FC = () => {
       setToastMsg('This session has already been cancelled.');
       return;
     }
-    if (session.checkedInUids?.includes(user.uid)) {
-      setToastMsg('Tours cannot be cancelled after check-in.');
+    // Cancellation is allowed up until the tour actually STARTS. Check-in
+    // only confirms attendance — a checked-in tourist whose tour hasn't
+    // started yet can still back out.
+    if (session.status === 'active' || session.status === 'ended') {
+      setToastMsg('Tours can only be cancelled before the tour starts.');
       return;
     }
 
@@ -309,7 +348,6 @@ const TourPage: React.FC = () => {
           : item
       ));
       setToastMsg('Joined tour cancelled. A slot has been freed up.');
-      await loadData();
       if (activeSlotsTypeId) {
         getUpcomingSlotsForTourType(activeSlotsTypeId)
           .then(setUpcomingGroups)
@@ -402,8 +440,7 @@ const TourPage: React.FC = () => {
       <IonContent className="bh-content">
         <IonRefresher
           slot="fixed"
-          onIonRefresh={async (e) => {
-            await loadData();
+          onIonRefresh={(e) => {
             e.detail.complete();
           }}
         >
@@ -531,15 +568,21 @@ const TourPage: React.FC = () => {
                     const isCancelled = s.status === 'Cancelled';
                     const isEnded = s.status === 'ended';
                     const isActive = s.status === 'active';
-                    const isCheckedIn = !!(user?.uid && s.checkedInUids?.includes(user.uid));
+                    const isCheckedIn = !!(user?.uid && (
+                      s.checkedInUids?.includes(user.uid) ||
+                      s.tourists?.some((tourist) => tourist.uid === user.uid && tourist.status === 'Checked-In')
+                    ));
+                    const canOpenSession = !isCancelled && (isCheckedIn || isActive || isEnded);
                     const dotClass = isCancelled ? 'ht-dot--cancelled' : isEnded ? 'ht-dot--completed' : 'ht-dot--confirmed';
                     const pillClass = isCancelled ? 'ht-status-pill--cancelled' : isEnded ? 'ht-status-pill--completed' : 'ht-status-pill--confirmed';
                     const pillLabel = isCancelled
                       ? 'Cancelled'
                       : isEnded
                       ? 'Completed'
+                      : isActive
+                      ? 'Ongoing'
                       : isCheckedIn
-                      ? (isActive ? 'Ongoing' : 'Checked-In')
+                      ? 'Checked-In'
                       : 'Reserved';
                     const isLast = index === joinedSessions.length - 1;
                     const rowKey = `${s.id}-${isCancelled ? 'cancelled' : 'joined'}-${s.status}-${s.cancelledAt || s.startTime || 'n/a'}`;
@@ -568,7 +611,7 @@ const TourPage: React.FC = () => {
                           className="ht-dest-row"
                           onClick={() => {
                             if (isCancelled) return;
-                            if (isCheckedIn || isEnded) {
+                            if (canOpenSession) {
                               router.push(`/tour-session/${s.sourceSessionId || s.id}`, 'forward');
                             } else {
                               setToastMsg('Please scan the Tour Guide’s QR code to check in and access the live session.');
@@ -617,6 +660,20 @@ const TourPage: React.FC = () => {
                         </div>
 
                         <div className="ht-actions">
+                          {!isCancelled && isCheckedIn && (
+                            <IonButton
+                              fill="clear"
+                              size="small"
+                              className="ht-action-btn"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                router.push(`/tour-chat/${s.sourceSessionId || s.id}`, 'forward');
+                              }}
+                            >
+                              <IonIcon slot="start" />
+                              Chat
+                            </IonButton>
+                          )}
                           {isCancelled && s.cancelReason && (
                             <IonButton
                               fill="clear"
@@ -627,7 +684,7 @@ const TourPage: React.FC = () => {
                               Cancelled: {s.cancelReason}
                             </IonButton>
                           )}
-                          {!isEnded && isCheckedIn && !isCancelled && (
+                          {!isEnded && (isCheckedIn || isActive) && !isCancelled && (
                             <IonButton
                               fill="clear"
                               size="small"
@@ -640,21 +697,20 @@ const TourPage: React.FC = () => {
                               View Session
                             </IonButton>
                           )}
-                          {isEnded && isCheckedIn && (
+                          {isEnded && isCheckedIn && !isCancelled && (
                             <IonButton
                               fill="clear"
                               size="small"
                               className="ht-action-btn"
-                              disabled={feedbackLoading}
                               onClick={(e) => {
                                 e.stopPropagation();
-                                void handleViewFeedback(s);
+                                router.push(`/feedback/${s.sourceSessionId || s.id}`, 'forward');
                               }}
                             >
-                              View Feedback
+                              Give Feedback
                             </IonButton>
                           )}
-                          {!isEnded && !isCancelled && !isCheckedIn && (
+                          {!isEnded && !isCancelled && !isActive && (
                             <IonButton
                               fill="clear"
                               size="small"

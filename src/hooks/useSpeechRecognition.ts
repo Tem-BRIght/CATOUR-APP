@@ -59,7 +59,7 @@ export interface UseSpeechRecognitionResult {
 export function useSpeechRecognition(
   options: UseSpeechRecognitionOptions
 ): UseSpeechRecognitionResult {
-  const { lang = 'fil-PH' } = options;
+  const { lang = 'fil-PH', enabled = true } = options;
 
   const isNative = Capacitor.isNativePlatform?.() ?? Capacitor.getPlatform() !== 'web';
   const [isSupported, setIsSupported] = useState(true);
@@ -161,7 +161,12 @@ export function useSpeechRecognition(
       const last = event.results[event.results.length - 1];
       const transcript = last[0].transcript;
       updateTranscript(transcript);
-      if (last.isFinal) onFinalResultRef.current(transcript);
+      if (last.isFinal) {
+        finalizedRef.current = true;
+        try { rec.stop(); } catch { /* recognition may already be stopping */ }
+        setIsListening(false);
+        onFinalResultRef.current(transcript);
+      }
     };
     rec.onstart = () => {
       if (!mountedRef.current) return;
@@ -201,7 +206,7 @@ export function useSpeechRecognition(
   // ── start / stop ─────────────────────────────────────────────────────────
 
   const start = useCallback(async () => {
-    if (options.enabled === false) {
+    if (enabled === false) {
       onErrorRef.current?.('Voice input is disabled in Privacy Settings.');
       return;
     }
@@ -240,10 +245,11 @@ export function useSpeechRecognition(
 
         const result = await startPromise;
         console.log('[useSpeechRecognition] native start result', result);
+        let shouldDispatchResult = false;
         if (!finalizedRef.current && result?.matches?.[0]?.trim()) {
           finalizedRef.current = true;
           updateTranscript(result.matches[0].trim());
-          onFinalResultRef.current(result.matches[0].trim());
+          shouldDispatchResult = true;
         }
         // Some Android WebView implementations may not reliably emit a
         // `listeningState: stopped` event after the final result. Ensure the
@@ -251,6 +257,9 @@ export function useSpeechRecognition(
         setIsListening(false);
         updateTranscript('');
         onEndRef.current?.();
+        if (shouldDispatchResult && result?.matches?.[0]?.trim()) {
+          onFinalResultRef.current(result.matches[0].trim());
+        }
       } catch (err: any) {
         const message = err?.message ?? 'Could not start voice recognition. Please try again.';
         const busy = /busy|already|active/i.test(message);
@@ -276,7 +285,7 @@ export function useSpeechRecognition(
         }
       }
     }
-  }, [isNative, isSupported, lang]);
+  }, [enabled, isNative, isSupported, lang]);
 
   const stop = useCallback(async () => {
     if (isNative) {

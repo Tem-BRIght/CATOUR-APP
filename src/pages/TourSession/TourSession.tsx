@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { useParams, useHistory } from 'react-router-dom';
 import {
   IonPage,
@@ -6,21 +6,21 @@ import {
   IonToolbar,
   IonTitle,
   IonContent,
-  IonBackButton,
   IonButtons,
   IonSpinner,
   IonIcon,
   IonButton,
 } from '@ionic/react';
-import { personOutline, calendarOutline, timeOutline, mapOutline, checkmarkCircle, navigateCircleOutline, briefcaseOutline, locationOutline } from 'ionicons/icons';
+import { arrowBackOutline, personOutline, calendarOutline, timeOutline, mapOutline, checkmarkCircle, navigateCircleOutline, briefcaseOutline, locationOutline, chatbubblesOutline } from 'ionicons/icons';
 import { useAuth } from '../../context/AuthContext';
 import { getSession, subscribeSession, cancelJoinedSession } from '../../services/sessionService';
 import type { TourSession } from '../../services/sessionService';
-import { collection, getDocs, documentId, query, where } from 'firebase/firestore';
+import { getFeedback } from '../../services/feedbackService';
+import type { GuideFeedbackDoc } from '../../services/feedbackService';
+import { collection, documentId, onSnapshot, query, where } from 'firebase/firestore';
 import { firestore } from '../../firebase';
-import { DirectionsRenderer, LoadScript, GoogleMap, MarkerF } from '@react-google-maps/api';
+import { GoogleMap, MarkerF, useJsApiLoader } from '@react-google-maps/api';
 import { useUserLocation } from '../../services/useUserLocation';
-import OfflineBanner from '../../components/OfflineBanner';
 import './TourSession.css';
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -67,52 +67,102 @@ const TourStopsMap: React.FC<{
   routeDestination?: LiveLatLng | null;
   height?: number;
 }> = ({ stops, guideLocation, routeOrigin, routeDestination, height = 200 }) => {
+  const googleMaps = (globalThis as typeof globalThis & {
+    google?: { maps?: typeof google.maps };
+  }).google?.maps;
+  const { isLoaded: mapsLoaded } = useJsApiLoader({
+    id: 'catour-google-maps-script',
+    googleMapsApiKey: import.meta.env.VITE_GOOGLE_MAPS_API_KEY,
+  });
   const mapRef = useRef<google.maps.Map | null>(null);
-  const [directions, setDirections] = useState<google.maps.DirectionsResult | null>(null);
-  const points = [
-    ...stops.map((stop) => ({ lat: stop.lat, lng: stop.lng })),
-    ...(guideLocation ? [guideLocation] : []),
-  ].filter((point) => Number.isFinite(point.lat) && Number.isFinite(point.lng));
-
-  useEffect(() => {
-    if (!routeOrigin || !routeDestination || !window.google?.maps?.DirectionsService) {
-      setDirections(null);
-      return;
-    }
-
-    try {
-      const directionsService = new google.maps.DirectionsService();
-      directionsService.route({
-        origin: routeOrigin,
-        destination: routeDestination,
-        travelMode: google.maps.TravelMode.WALKING,
-      }, (result, status) => {
-        if (status === google.maps.DirectionsStatus.OK && result) setDirections(result);
-        else setDirections(null);
-      });
-    } catch (err) {
-      console.warn('[TourSession] DirectionsService not available:', err);
-      setDirections(null);
-    }
-  }, [routeOrigin?.lat, routeOrigin?.lng, routeDestination?.lat, routeDestination?.lng]);
+  const routePolylinesRef = useRef<google.maps.Polyline[]>([]);
+  const [mapsReady, setMapsReady] = useState(false);
+  const points = useMemo(
+    () => stops
+      .map((stop) => ({ lat: stop.lat, lng: stop.lng }))
+      .filter((point) => Number.isFinite(point.lat) && Number.isFinite(point.lng)),
+    [stops],
+  );
 
   if (points.length === 0) return null;
 
+  const pointSignature = useMemo(
+    () => points.map((point) => `${point.lat.toFixed(5)}:${point.lng.toFixed(5)}`).join('|'),
+    [points],
+  );
   const center = points[0];
 
-  const handleMapLoad = (map: google.maps.Map) => {
-    mapRef.current = map;
+  const fitMapToPoints = useCallback(() => {
+    const map = mapRef.current;
+    if (!map || points.length === 0) return;
+
     if (points.length === 1) {
       map.setCenter(points[0]);
       map.setZoom(14);
+      return;
     }
-  };
+
+    if (!googleMaps?.LatLngBounds) return;
+    const bounds = new googleMaps.LatLngBounds();
+    points.forEach((point) => bounds.extend(point));
+    map.fitBounds(bounds, { top: 40, bottom: 40, left: 40, right: 40 });
+  }, [googleMaps, points]);
+
+  const handleMapLoad = useCallback((map: google.maps.Map) => {
+    mapRef.current = map;
+    setMapsReady(true);
+    fitMapToPoints();
+  }, [fitMapToPoints]);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    routePolylinesRef.current.forEach((polyline) => polyline.setMap(null));
+    routePolylinesRef.current = [];
+
+    if (!mapsReady || !mapsLoaded || !routeOrigin || !routeDestination || !googleMaps?.importLibrary) return;
+
+    const drawRoute = async () => {
+      try {
+        const routesLibrary = await googleMaps.importLibrary('routes') as unknown as {
+          Route?: {
+            computeRoutes: (request: Record<string, unknown>) => Promise<{ routes?: Array<{ createPolylines: () => google.maps.Polyline[] }> }>;
+          };
+        };
+        const Route = routesLibrary.Route;
+        if (!Route) return;
+
+        const result = await Route.computeRoutes({
+          origin: routeOrigin,
+          destination: routeDestination,
+          travelMode: 'WALKING',
+          fields: ['path'],
+        });
+        if (cancelled || !result.routes?.[0]) return;
+
+        routePolylinesRef.current = result.routes[0].createPolylines();
+        routePolylinesRef.current.forEach((polyline) => {
+          polyline.setOptions({ strokeColor: '#1683e8', strokeOpacity: 0.9, strokeWeight: 4 });
+          polyline.setMap(mapRef.current);
+        });
+      } catch (err) {
+        if (!cancelled) console.warn('[TourSession] Routes API unavailable:', err);
+      }
+    };
+
+    void drawRoute();
+    return () => { cancelled = true; };
+  }, [googleMaps, mapsLoaded, mapsReady, routeDestination, routeOrigin]);
+
+  useEffect(() => {
+    if (points.length === 0) return;
+    fitMapToPoints();
+  }, [fitMapToPoints, mapsReady, pointSignature, points.length]);
 
   return (
     <div className="tsm-map-wrap" style={{ height }}>
-      <LoadScript googleMapsApiKey={import.meta.env.VITE_GOOGLE_MAPS_API_KEY}>
+      {mapsLoaded && (
         <GoogleMap
-          key={points.map((point) => `${point.lat.toFixed(5)}:${point.lng.toFixed(5)}`).join('|')}
           mapContainerStyle={{ height: '100%', width: '100%' }}
           center={center}
           zoom={14}
@@ -124,7 +174,6 @@ const TourStopsMap: React.FC<{
           }}
           onLoad={handleMapLoad}
         >
-          {directions && <DirectionsRenderer directions={directions} options={{ suppressMarkers: true }} />}
           {stops.map((stop, i) => (
             <MarkerF
               key={stop.id || `${stop.name}-${i}`}
@@ -148,7 +197,7 @@ const TourStopsMap: React.FC<{
             />
           )}
         </GoogleMap>
-      </LoadScript>
+      )}
     </div>
   );
 };
@@ -169,6 +218,8 @@ const TourSession: React.FC = () => {
   const [tourTypeName, setTourTypeName] = useState<string>('');
   const [tourStops, setTourStops] = useState<TourStop[]>([]);
   const [endingRedirect, setEndingRedirect] = useState(false);
+  const [myFeedback, setMyFeedback] = useState<GuideFeedbackDoc | null>(null);
+  const [feedbackLoading, setFeedbackLoading] = useState(false);
 
   // ── Subscribe to session ──────────────────────────────────────
   useEffect(() => {
@@ -181,6 +232,10 @@ const TourSession: React.FC = () => {
 
     return () => unsub();
   }, [sessionId]);
+
+  const googleMaps = (globalThis as typeof globalThis & {
+    google?: { maps?: typeof google.maps };
+  }).google?.maps;
 
   // ── NEW: live guide location, derived from session.liveLocation ────────
   // TouristList.tsx (guide's screen) writes `liveLocation: { lat, lng,
@@ -196,6 +251,16 @@ const TourSession: React.FC = () => {
     return { lat: live.lat, lng: live.lng };
   })();
   const isCheckedIn = !!currentUser && !!session?.checkedInUids?.includes(currentUser.uid);
+  // The tourist can open the guide chat for any session they're on (not cancelled).
+  const canOpenChat = !!currentUser && !!session && session.status !== 'Cancelled' &&
+    Array.isArray(session.touristUids) && session.touristUids.includes(currentUser.uid);
+
+  const handleBackToTourHistory = () => {
+    // A QR check-in can enter this page from /scan, so browser history does
+    // not necessarily contain /tour. Keep the session's back action stable.
+    history.replace('/tour');
+  };
+
   const nextStop = tourStops.find((stop) => !(session?.completedStops || []).includes(stop.id));
   const routeOrigin = session?.status === 'active' && isCheckedIn && userCoords
     ? { lat: userCoords.latitude, lng: userCoords.longitude }
@@ -218,51 +283,51 @@ const TourSession: React.FC = () => {
       return;
     }
 
-    let cancelled = false;
-    const loadStops = async () => {
-      try {
-        const typeSnap = await getDocs(
-          query(collection(firestore, 'tourTypes'), where(documentId(), 'in', [tourTypeId]))
-        );
-        if (cancelled) return;
-
-        const typeData = typeSnap.docs[0]?.data() as any;
+    let unsubscribeDestinations: (() => void) | null = null;
+    const unsubscribeTourType = onSnapshot(
+      query(collection(firestore, 'tourTypes'), where(documentId(), 'in', [tourTypeId])),
+      (typeSnapshot) => {
+        const typeData = typeSnapshot.docs[0]?.data() as any;
         setTourTypeName(typeData?.name || '');
+        const destIds: string[] = Array.isArray(typeData?.destinations) ? typeData.destinations : [];
+        unsubscribeDestinations?.();
 
-        const destIds: string[] = typeData?.destinations || [];
         if (destIds.length === 0) {
           setTourStops([]);
+          unsubscribeDestinations = null;
           return;
         }
 
-        const destsSnap = await getDocs(
-          query(collection(firestore, 'destinations'), where(documentId(), 'in', destIds.slice(0, 30)))
+        unsubscribeDestinations = onSnapshot(
+          query(collection(firestore, 'destinations'), where(documentId(), 'in', destIds.slice(0, 30))),
+          (destinationSnapshot) => {
+            const destinationById = new Map(destinationSnapshot.docs.map((destinationDoc) => [destinationDoc.id, destinationDoc]));
+            const stops: TourStop[] = destIds
+              .map((destinationId) => destinationById.get(destinationId))
+              .map((destinationDoc) => {
+                if (!destinationDoc) return null;
+                const data = destinationDoc.data() as any;
+                const coords = resolveCoords(data);
+                if (!coords) return null;
+                return { id: destinationDoc.id, name: data.title || data.name || 'Untitled', lat: coords.lat, lng: coords.lng };
+              })
+              .filter((stop): stop is TourStop => stop !== null);
+            setTourStops(stops);
+          },
+          (error) => console.error('[TourSession] Destination listener failed:', error),
         );
-        if (cancelled) return;
+      },
+      (error) => {
+        console.error('[TourSession] Tour type listener failed:', error);
+        setTourTypeName('');
+        setTourStops([]);
+      },
+    );
 
-        const destinationById = new Map(destsSnap.docs.map((d) => [d.id, d]));
-        const stops: TourStop[] = destIds
-          .map((destinationId) => destinationById.get(destinationId))
-          .map((d) => {
-            if (!d) return null;
-            const data = d.data() as any;
-            const coords = resolveCoords(data);
-            if (!coords) return null;
-            return { id: d.id, name: data.title || data.name || 'Untitled', lat: coords.lat, lng: coords.lng };
-          })
-          .filter((s): s is TourStop => s !== null);
-        setTourStops(stops);
-      } catch (err) {
-        console.error('[TourSession] Failed to load tour stops:', err);
-        if (!cancelled) {
-          setTourTypeName('');
-          setTourStops([]);
-        }
-      }
+    return () => {
+      unsubscribeTourType();
+      unsubscribeDestinations?.();
     };
-
-    loadStops();
-    return () => { cancelled = true; };
   }, [session]);
 
   // ── Resolve registration from the session record ──────
@@ -286,6 +351,8 @@ const TourSession: React.FC = () => {
     // Don't redirect the guide's own view of the session, only tourists.
     if (currentUser && session.guideId && currentUser.uid === session.guideId) return;
     if (!currentUser || !session.checkedInUids?.includes(currentUser.uid)) return;
+    if (feedbackLoading) return;
+    if (myFeedback) return;
 
     hasRedirectedRef.current = true;
     setEndingRedirect(true);
@@ -295,7 +362,21 @@ const TourSession: React.FC = () => {
     }, 1500);
 
     return () => clearTimeout(timer);
-  }, [session, sessionId, currentUser, history]);
+  }, [session, sessionId, currentUser, history, feedbackLoading, myFeedback]);
+
+  useEffect(() => {
+    if (!session || session.status !== 'ended' || !currentUser || !isCheckedIn) return;
+    let cancelled = false;
+    setFeedbackLoading(true);
+    getFeedback(sessionId, currentUser.uid)
+      .then((feedback) => {
+        if (!cancelled) setMyFeedback(feedback);
+      })
+      .finally(() => {
+        if (!cancelled) setFeedbackLoading(false);
+      });
+    return () => { cancelled = true; };
+  }, [currentUser, isCheckedIn, session, sessionId]);
 
   // ── Render helpers ──────────────────────────────────────────
   const formatDate = (iso: string) => {
@@ -357,13 +438,29 @@ const TourSession: React.FC = () => {
       <IonHeader>
         <IonToolbar className="ts-header">
           <IonButtons slot="start">
-            <IonBackButton defaultHref="/home" />
+              <IonButton
+                fill="clear"
+                onClick={handleBackToTourHistory}
+                aria-label="Back to tour history"
+              >
+                <IonIcon icon={arrowBackOutline} />
+              </IonButton>
           </IonButtons>
           <IonTitle>Tour Session</IonTitle>
+          {canOpenChat && (
+            <IonButtons slot="end">
+              <IonButton
+                className="ts-chat-btn"
+                onClick={() => history.push(`/tour-chat/${sessionId}`)}
+                aria-label="Chat with your guide"
+              >
+                <IonIcon icon={chatbubblesOutline} />
+              </IonButton>
+            </IonButtons>
+          )}
         </IonToolbar>
       </IonHeader>
 
-      <OfflineBanner />
 
       <IonContent className="ts-content">
         {/* Session info */}
@@ -371,7 +468,14 @@ const TourSession: React.FC = () => {
           <h1>{session.tourTypeName || 'Tour Session'}</h1>
           <p className="ts-destination">{session.destinationName}</p>
           <p className="ts-guide">
-            <IonIcon icon={personOutline} /> Tour Guide Profile: {session.guideName}
+            <span className="ts-guide-avatar">
+              {session.guidePhotoUrl ? (
+                <img src={session.guidePhotoUrl} alt={session.guideName} />
+              ) : (
+                <IonIcon icon={personOutline} />
+              )}
+            </span>
+            <span>Tour Guide Profile: {session.guideName}</span>
           </p>
           <div className="ts-guide-details">
             <span><IonIcon icon={briefcaseOutline} /> Age: {guideProfile?.age || 'Not provided'}</span>
@@ -444,9 +548,17 @@ const TourSession: React.FC = () => {
             </p>
           )}
           {!endingRedirect && session.status === 'ended' && (
-            <p className="ts-redirect-msg">
-              <IonSpinner name="crescent" /> Taking you to the feedback form…
-            </p>
+            myFeedback ? (
+              <div className="ts-my-feedback">
+                <strong>Your Feedback</strong>
+                <div className="ts-my-feedback-rating">{'★'.repeat(myFeedback.rating)}{'☆'.repeat(5 - myFeedback.rating)}</div>
+                <p>{myFeedback.comment || 'No comment provided.'}</p>
+              </div>
+            ) : (
+              <p className="ts-redirect-msg">
+                <IonSpinner name="crescent" /> Taking you to the feedback form…
+              </p>
+            )
           )}
         </div>
 

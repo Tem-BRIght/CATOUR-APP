@@ -65,8 +65,12 @@ export const ThemeProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     if (preference !== 'system') return;
     const mql = window.matchMedia('(prefers-color-scheme: dark)');
     const handler = () => setResolved(getSystemTheme());
-    mql.addEventListener('change', handler);
-    return () => mql.removeEventListener('change', handler);
+    if (typeof mql.addEventListener === 'function') {
+      mql.addEventListener('change', handler);
+      return () => mql.removeEventListener('change', handler);
+    }
+    mql.addListener(handler);
+    return () => mql.removeListener(handler);
   }, [preference]);
 
   const setPreference = (mode: ThemeMode) => {

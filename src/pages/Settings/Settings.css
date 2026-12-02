@@ -1,280 +1,1117 @@
-/* Page title */
+/* =========================================================
+   SETTINGS PAGE
+   PasigGo / CATOUR
+   Pasig-inspired Blue + Green Theme
+   ========================================================= */
+
+
+/* =========================================================
+   GLOBAL SETTINGS
+   ========================================================= */
+
+ion-content {
+  --background: #f4f8fb;
+  --overflow: scroll;
+}
+
 ion-title {
   text-align: center;
   margin-right: 25px;
+  font-weight: 700;
+  color: #1e3445;
 }
 
-/* ── Settings profile top section ── */
+
+/* =========================================================
+   PROFILE TOP SECTION
+   ========================================================= */
+
 .settings-profile-top-section {
+  position: relative;
   text-align: center;
-  padding: 24px 20px 20px;
-  background: linear-gradient(180deg, #fff 10%, #3b92ff 70%);
-  height: 250px;
+  padding: 28px 20px 22px;
+
+  /*
+   * Soft Pasig-inspired blue gradient.
+   * Kept light enough to avoid eye strain.
+   */
+  background:
+    linear-gradient(
+      180deg,
+      #ffffff 0%,
+      #f7fbfd 30%,
+      #eaf4f8 65%,
+      #d9ebf2 100%
+    );
+
+  min-height: 270px;
+
+  border-bottom: 1px solid #dceaf0;
+
+  overflow: hidden;
 }
+
+
+/* Decorative background glow */
+
+.settings-profile-top-section::before {
+  content: "";
+  position: absolute;
+
+  width: 220px;
+  height: 220px;
+
+  top: -110px;
+  right: -70px;
+
+  background: rgba(25, 118, 168, 0.08);
+
+  border-radius: 50%;
+
+  pointer-events: none;
+}
+
+
+.settings-profile-top-section::after {
+  content: "";
+  position: absolute;
+
+  width: 170px;
+  height: 170px;
+
+  bottom: -100px;
+  left: -60px;
+
+  background: rgba(78, 159, 112, 0.08);
+
+  border-radius: 50%;
+
+  pointer-events: none;
+}
+
+
+/* =========================================================
+   PROFILE PHOTO
+   ========================================================= */
 
 .settings-profile-photo-container {
+  position: relative;
+  z-index: 2;
+
   display: flex;
   justify-content: center;
   align-items: center;
-  margin: 0 auto 12px;
+
+  margin: 0 auto 14px;
 }
+
 
 .settings-avatar-wrapper {
   position: relative;
+
   display: inline-block;
-  width: 110px;
-  height: 110px;
+
+  width: 112px;
+  height: 112px;
 }
+
 
 .settings-profile-avatar {
   width: 100%;
   height: 100%;
+
   border-radius: 50%;
-  border: 4px solid #fff;
-  box-shadow: 0 6px 24px rgba(54, 124, 255, 0.35);
+
+  border: 4px solid #ffffff;
+
+  background: #e5f2f8;
+
+  box-shadow:
+    0 8px 24px rgba(20, 91, 130, 0.18),
+    0 2px 6px rgba(20, 91, 130, 0.08);
+
+  overflow: hidden;
+
+  transition:
+    transform 0.2s ease,
+    box-shadow 0.2s ease;
 }
+
+
+.settings-profile-avatar:hover {
+  transform: translateY(-2px);
+
+  box-shadow:
+    0 12px 28px rgba(20, 91, 130, 0.22),
+    0 3px 8px rgba(20, 91, 130, 0.10);
+}
+
 
 .settings-profile-avatar img {
   width: 100%;
   height: 100%;
+
   object-fit: cover;
+
+  display: block;
 }
 
-.settings-profile-name {
-  font-size: 20px;
-  font-weight: 700;
-  color: #111827;
-  margin: 0 0 4px;
-}
 
-.settings-profile-username {
-  font-size: 14px;
-  color: #0d2f6e;
-  opacity: 0.9;
-  margin: 0 0 10px;
-}
+/* =========================================================
+   PROFILE INFORMATION
+   ========================================================= */
 
-.view-profile-link {
-  display: inline-block;
-  margin-top: 4px;
-  font-size: 14px;
-  font-weight: 500;
-  color: #111827;
-  cursor: pointer;
-  text-decoration: none;
-  text-underline-offset: 2px;
-}
-
-.settings-profile-top-section:hover .view-profile-link,
-.view-profile-link:hover {
-  text-decoration: underline;
-  color: #111827;
-}
-
-.settings-profile-top-section:hover .settings-profile-username, 
-.settings-profile-username:hover {
-  color: #FFF;
-}
-
-/* ── Completion percentage (inline next to View Profile) ── */
-.completion-pct {
-  font-size: 12px;
-  font-weight: 700;
-  color: #0d2f6e;
-  opacity: 0.85;
-}
-
-/* ── Section wrapper ── */
-.section {
-  margin: 0 16px;
-}
-
-/* Section label */
-.section-title {
-  font-size: 13px;
-  font-weight: 600;
-  color: #6b7280;
-  margin-bottom: 8px;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-/* Ensure IonContent scrolls */
-ion-content {
-  --overflow: scroll;
-}
-
-/* Card container */
-.card {
-  background: #ffffff;
-  border-radius: 16px;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.04);
-  overflow: visible; 
-}
-
-/* Single row item */
-.item {
-  display: flex;
-  align-items: center;
-  padding: 14px 16px;
-  border-bottom: 1px solid #f1f1f1;
-  cursor: pointer;
-  transition: background 0.15s ease-in-out;
-}
-
-.item:hover {
-  background: #fafafa;
-}
-
-.item:last-child {
-  border-bottom: none;
-}
-
-.item span {
-  flex: 1;
-  font-size: 15px;
-  color: #111827;
-}
-
-/* Right arrow */
-.arrow {
-  color: #9ca3af;
-  font-size: 18px;
-}
-
-/* Icon circle */
-.icon {
-  width: 36px;
-  height: 36px;
-  border-radius: 50%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  margin-right: 12px;
-  font-size: 18px;
-}
-
-/* Icon colors */
-.purple { background: #ede9fe; color: #7c3aed; }
-.yellow { background: #fef3c7; color: #f59e0b; }
-.blue   { background: #e0f2fe; color: #0284c7; }
-.green  { background: #dcfce7; color: #16a34a; }
-.cyan   { background: #cffafe; color: #0891b2; }
-.mint   { background: #d1fae5; color: #059669; }
-.red    { background: #fee2e2; color: #dc2626; }
-.gray   { background: #f3f4f6; color: #6b7280; }
-
-/* Logout styling */
-.logout span {
-  color: #dc2626;
-}
-
-.red-outline {
-  background: #fff5f5;
-  color: #dc2626;
-  border: 1px solid #fecaca;
-}
-
-.delete-account-item {
-  color: #f3acac;
-}
-
-.delete-account-item span {
-  color: #f3acac;
-}
-
-.account-deletion-notice {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 16px;
-  border-top: 1px solid #fee2e2;
-  background: #fff7f7;
-  color: #7f1d1d;
-  font-size: 13px;
-}
-
-.account-deletion-notice strong {
-  font-size: 14px;
-}
-
-.account-deletion-notice button {
-  align-self: flex-start;
-  border: 0;
-  padding: 0;
-  background: transparent;
-  color: #b91c1c;
-  font-weight: 700;
-  cursor: pointer;
-}
-
-/* Footer text */
-.footer {
-  text-align: center;
-  margin-top: 24px;
-  color: #9ca3af;
-  font-size: 12px;
-}
-
-/* ── Name row with verified badge ── */
 .settings-name-row {
+  position: relative;
+  z-index: 2;
+
   display: inline-flex;
+
   align-items: center;
   justify-content: center;
+
   gap: 6px;
+
   margin: 0 0 4px;
 }
+
 
 .settings-name-row .settings-profile-name {
   margin: 0;
 }
 
-/* Verified badge — shared with profile page */
-.email-verified-badge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+
+.settings-profile-name {
   font-size: 20px;
-  color: rgba(17, 24, 39, 0.25); /* grey by default */
-  flex-shrink: 0;
-  filter: drop-shadow(0 1px 2px rgba(0,0,0,0.10));
+  line-height: 1.3;
+
+  font-weight: 700;
+
+  color: #1e3445;
+
+  letter-spacing: -0.2px;
+}
+
+
+.settings-profile-username {
+  position: relative;
+  z-index: 2;
+
+  font-size: 14px;
+
+  color: #39718f;
+
+  opacity: 1;
+
+  margin: 0 0 10px;
+
   transition: color 0.2s ease;
 }
 
-.email-verified-badge--active {
-  color: #60a5fa; /* blue when verified */
+
+.view-profile-link {
+  position: relative;
+  z-index: 2;
+
+  display: inline-block;
+
+  margin-top: 4px;
+
+  font-size: 14px;
+  font-weight: 600;
+
+  color: #1976a8;
+
+  cursor: pointer;
+
+  text-decoration: none;
+
+  text-underline-offset: 3px;
+
+  transition:
+    color 0.2s ease,
+    opacity 0.2s ease;
 }
 
-/* ── Theme toggle ── */
+
+.settings-profile-top-section:hover .view-profile-link,
+.view-profile-link:hover {
+  text-decoration: underline;
+
+  color: #145b82;
+}
+
+
+.settings-profile-top-section:hover .settings-profile-username,
+.settings-profile-username:hover {
+  color: #39718f;
+}
+
+
+/* =========================================================
+   COMPLETION PERCENTAGE
+   ========================================================= */
+
+.completion-pct {
+  font-size: 12px;
+
+  font-weight: 700;
+
+  color: #39718f;
+
+  opacity: 1;
+}
+
+
+/* =========================================================
+   SECTION
+   ========================================================= */
+
+.section {
+  margin: 0 16px 22px;
+}
+
+
+.section:first-of-type {
+  margin-top: 20px;
+}
+
+
+/* =========================================================
+   SECTION TITLE
+   ========================================================= */
+
+.section-title {
+  font-size: 13px;
+
+  font-weight: 700;
+
+  color: #526b7a;
+
+  margin: 0 4px 9px;
+
+  display: flex;
+
+  align-items: center;
+
+  gap: 6px;
+
+  text-transform: uppercase;
+
+  letter-spacing: 0.4px;
+}
+
+
+/* =========================================================
+   CARD CONTAINER
+   ========================================================= */
+
+.card {
+  background: #ffffff;
+
+  border-radius: 16px;
+
+  border: 1px solid #e4edf2;
+
+  box-shadow:
+    0 3px 12px rgba(30, 52, 69, 0.05),
+    0 1px 3px rgba(30, 52, 69, 0.04);
+
+  overflow: hidden;
+
+  transition:
+    box-shadow 0.2s ease,
+    transform 0.2s ease;
+}
+
+
+.card:hover {
+  box-shadow:
+    0 6px 18px rgba(30, 52, 69, 0.07),
+    0 2px 5px rgba(30, 52, 69, 0.04);
+}
+
+
+/* =========================================================
+   SINGLE ROW ITEM
+   ========================================================= */
+
+.item {
+  display: flex;
+
+  align-items: center;
+
+  min-height: 64px;
+
+  padding: 12px 16px;
+
+  border-bottom: 1px solid #edf2f5;
+
+  cursor: pointer;
+
+  background: #ffffff;
+
+  transition:
+    background 0.15s ease-in-out,
+    transform 0.15s ease-in-out;
+}
+
+
+.item:hover {
+  background: #f7fbfd;
+}
+
+
+.item:active {
+  background: #edf6fa;
+
+  transform: scale(0.995);
+}
+
+
+.item:last-child {
+  border-bottom: none;
+}
+
+
+.item span {
+  flex: 1;
+
+  font-size: 15px;
+
+  font-weight: 500;
+
+  color: #263f50;
+
+  line-height: 1.4;
+}
+
+
+/* =========================================================
+   RIGHT ARROW
+   ========================================================= */
+
+.arrow {
+  color: #8aa0ad;
+
+  font-size: 18px;
+
+  margin-left: 8px;
+
+  transition:
+    color 0.2s ease,
+    transform 0.2s ease;
+}
+
+
+.item:hover .arrow {
+  color: #1976a8;
+
+  transform: translateX(2px);
+}
+
+
+/* =========================================================
+   ICON CIRCLE
+   ========================================================= */
+
+.icon {
+  width: 38px;
+  height: 38px;
+
+  min-width: 38px;
+
+  border-radius: 12px;
+
+  display: flex;
+
+  align-items: center;
+
+  justify-content: center;
+
+  margin-right: 12px;
+
+  font-size: 18px;
+
+  transition:
+    transform 0.2s ease,
+    box-shadow 0.2s ease;
+}
+
+
+.item:hover .icon {
+  transform: scale(1.04);
+}
+
+
+/* =========================================================
+   ICON COLORS
+   ========================================================= */
+
+/* Purple */
+
+.purple {
+  background: #eeeafd;
+
+  color: #7356b8;
+}
+
+
+/* Yellow */
+
+.yellow {
+  background: #fff5d9;
+
+  color: #c58a18;
+}
+
+
+/* Pasig Blue */
+
+.blue {
+  background: #e5f2f8;
+
+  color: #1976a8;
+}
+
+
+/* Pasig Green */
+
+.green {
+  background: #e7f4ec;
+
+  color: #4e9f70;
+}
+
+
+/* Cyan */
+
+.cyan {
+  background: #e4f5f7;
+
+  color: #338f9d;
+}
+
+
+/* Mint */
+
+.mint {
+  background: #e4f4ed;
+
+  color: #438f6b;
+}
+
+
+/* Red */
+
+.red {
+  background: #fceaea;
+
+  color: #c95c5c;
+}
+
+
+/* Gray */
+
+.gray {
+  background: #eef2f4;
+
+  color: #687c88;
+}
+
+
+/* =========================================================
+   LOGOUT
+   ========================================================= */
+
+.logout {
+  color: #c95c5c;
+}
+
+
+.logout span {
+  color: #c95c5c;
+}
+
+
+.logout:hover {
+  background: #fff7f7;
+}
+
+
+.logout .icon {
+  background: #fceaea;
+
+  color: #c95c5c;
+}
+
+
+/* =========================================================
+   DELETE ACCOUNT
+   ========================================================= */
+
+.red-outline {
+  background: #fff8f8;
+
+  color: #c95c5c;
+
+  border: 1px solid #f2d2d2;
+
+  border-radius: 10px;
+
+  transition:
+    background 0.2s ease,
+    border-color 0.2s ease;
+}
+
+
+.red-outline:hover {
+  background: #fff1f1;
+
+  border-color: #e9bcbc;
+}
+
+
+.delete-account-item {
+  color: #b76b6b;
+}
+
+
+.delete-account-item span {
+  color: #b76b6b;
+}
+
+
+.delete-account-item:hover {
+  background: #fff8f8;
+}
+
+
+/* =========================================================
+   ACCOUNT DELETION NOTICE
+   ========================================================= */
+
+.account-deletion-notice {
+  display: flex;
+
+  flex-direction: column;
+
+  gap: 7px;
+
+  padding: 16px;
+
+  border-top: 1px solid #f1dede;
+
+  background: #fff8f8;
+
+  color: #704545;
+
+  font-size: 13px;
+
+  line-height: 1.5;
+}
+
+
+.account-deletion-notice strong {
+  font-size: 14px;
+
+  font-weight: 700;
+
+  color: #824949;
+}
+
+
+.account-deletion-notice button {
+  align-self: flex-start;
+
+  border: 0;
+
+  padding: 0;
+
+  background: transparent;
+
+  color: #b65353;
+
+  font-weight: 700;
+
+  cursor: pointer;
+
+  transition: color 0.2s ease;
+}
+
+
+.account-deletion-notice button:hover {
+  color: #8e3e3e;
+
+  text-decoration: underline;
+}
+
+
+/* =========================================================
+   VERIFIED EMAIL BADGE
+   ========================================================= */
+
+.email-verified-badge {
+  display: inline-flex;
+
+  align-items: center;
+
+  justify-content: center;
+
+  font-size: 20px;
+
+  color: rgba(30, 52, 69, 0.22);
+
+  flex-shrink: 0;
+
+  filter:
+    drop-shadow(
+      0 1px 2px rgba(30, 52, 69, 0.08)
+    );
+
+  transition:
+    color 0.2s ease,
+    transform 0.2s ease;
+}
+
+
+.email-verified-badge--active {
+  color: #1976a8;
+}
+
+
+.email-verified-badge--active:hover {
+  transform: scale(1.08);
+}
+
+
+/* =========================================================
+   THEME TOGGLE
+   ========================================================= */
+
 .theme-toggle-group {
   display: flex;
+
   gap: 4px;
-  background: #f1f5f9;
-  border-radius: 10px;
+
+  background: #edf3f6;
+
+  border: 1px solid #e1ebef;
+
+  border-radius: 11px;
+
   padding: 3px;
 }
 
+
 .theme-toggle-btn {
   border: none;
+
   background: transparent;
-  padding: 6px 12px;
+
+  padding: 7px 12px;
+
   font-size: 12px;
+
   font-weight: 500;
-  color: #6b7280;
+
+  color: #6c7f8b;
+
   border-radius: 8px;
+
   cursor: pointer;
-  transition: all 0.2s ease;
+
+  transition:
+    background 0.2s ease,
+    color 0.2s ease,
+    box-shadow 0.2s ease;
+
   white-space: nowrap;
 }
 
+
 .theme-toggle-btn--active {
-  background: #fff;
-  color: #0d2f6e;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
-  font-weight: 600;
+  background: #ffffff;
+
+  color: #1976a8;
+
+  box-shadow:
+    0 1px 4px rgba(30, 52, 69, 0.10);
+
+  font-weight: 700;
 }
 
+
 .theme-toggle-btn:hover:not(.theme-toggle-btn--active) {
-  color: #374151;
+  color: #315b70;
+
+  background: #f7fafb;
 }
+
+
+/* =========================================================
+   FOOTER
+   ========================================================= */
+
+.footer {
+  text-align: center;
+
+  margin-top: 26px;
+
+  margin-bottom: 30px;
+
+  padding: 0 20px;
+
+  color: #8b9ba5;
+
+  font-size: 12px;
+
+  line-height: 1.5;
+}
+
+
+/* =========================================================
+   RESPONSIVE DESIGN
+   ========================================================= */
+
+@media (max-width: 480px) {
+
+  .settings-profile-top-section {
+    padding: 24px 16px 20px;
+
+    min-height: 255px;
+  }
+
+
+  .settings-avatar-wrapper {
+    width: 100px;
+    height: 100px;
+  }
+
+
+  .settings-profile-name {
+    font-size: 19px;
+  }
+
+
+  .settings-profile-username {
+    font-size: 13px;
+  }
+
+
+  .section {
+    margin-left: 12px;
+    margin-right: 12px;
+  }
+
+
+  .item {
+    padding: 11px 14px;
+
+    min-height: 60px;
+  }
+
+
+  .item span {
+    font-size: 14px;
+  }
+
+
+  .icon {
+    width: 36px;
+    height: 36px;
+
+    min-width: 36px;
+
+    margin-right: 11px;
+
+    font-size: 17px;
+  }
+
+
+  .theme-toggle-btn {
+    padding: 6px 9px;
+
+    font-size: 11px;
+  }
+}
+
+
+/* =========================================================
+   TABLET / DESKTOP
+   ========================================================= */
+
+@media (min-width: 768px) {
+
+  .settings-profile-top-section {
+    padding-top: 32px;
+
+    min-height: 290px;
+  }
+
+
+  .settings-avatar-wrapper {
+    width: 120px;
+    height: 120px;
+  }
+
+
+  .section {
+    max-width: 700px;
+
+    margin-left: auto;
+    margin-right: auto;
+  }
+
+
+  .footer {
+    margin-bottom: 40px;
+  }
+}
+
+
+/* =========================================================
+   ACCESSIBILITY
+   ========================================================= */
+
+/* Visible keyboard focus */
+
+.item:focus-visible,
+.view-profile-link:focus-visible,
+.theme-toggle-btn:focus-visible,
+.account-deletion-notice button:focus-visible {
+  outline: 3px solid rgba(25, 118, 168, 0.25);
+
+  outline-offset: 2px;
+}
+
+
+/* Reduce animation for users who prefer it */
+
+@media (prefers-reduced-motion: reduce) {
+
+  *,
+  *::before,
+  *::after {
+    transition: none !important;
+
+    animation: none !important;
+
+    scroll-behavior: auto !important;
+  }
+}
+
+
+/* =========================================================
+   DARK MODE SUPPORT
+   ========================================================= */
+
+@media (prefers-color-scheme: dark) {
+
+  /*
+   * This section only applies automatically when the
+   * device/browser is using dark mode.
+   *
+   * If your Ionic app already has its own dark-mode system,
+   * these variables can be adjusted or removed.
+   */
+
+  ion-content {
+    --background: #101b23;
+  }
+
+
+  .settings-profile-top-section {
+    background:
+      linear-gradient(
+        180deg,
+        #15242e 0%,
+        #172a35 45%,
+        #1b3541 100%
+      );
+
+    border-bottom-color: #29424f;
+  }
+
+
+  .settings-profile-top-section::before {
+    background: rgba(91, 167, 209, 0.07);
+  }
+
+
+  .settings-profile-top-section::after {
+    background: rgba(78, 159, 112, 0.07);
+  }
+
+
+  ion-title {
+    color: #e8f1f5;
+  }
+
+
+  .settings-profile-name {
+    color: #edf5f8;
+  }
+
+
+  .settings-profile-username {
+    color: #9bc5d9;
+  }
+
+
+  .view-profile-link {
+    color: #70b5d4;
+  }
+
+
+  .view-profile-link:hover {
+    color: #9bcfe4;
+  }
+
+
+  .completion-pct {
+    color: #9bc5d9;
+  }
+
+
+  .section-title {
+    color: #9aadb7;
+  }
+
+
+  .card {
+    background: #182832;
+
+    border-color: #293f4b;
+
+    box-shadow:
+      0 4px 14px rgba(0, 0, 0, 0.20);
+  }
+
+
+  .item {
+    background: #182832;
+
+    border-bottom-color: #293d48;
+  }
+
+
+  .item:hover {
+    background: #1d323d;
+  }
+
+
+  .item:active {
+    background: #213945;
+  }
+
+
+  .item span {
+    color: #e3edf1;
+  }
+
+
+  .arrow {
+    color: #8299a5;
+  }
+
+
+  .item:hover .arrow {
+    color: #70b5d4;
+  }
+
+
+  .blue {
+    background: #203e4d;
+
+    color: #72b8d8;
+  }
+
+
+  .green {
+    background: #203d31;
+
+    color: #78b996;
+  }
+
+
+  .purple {
+    background: #322d45;
+
+    color: #aa96dc;
+  }
+
+
+  .yellow {
+    background: #443b25;
+
+    color: #d6ad52;
+  }
+
+
+  .cyan {
+    background: #203c40;
+
+    color: #70b9c2;
+  }
+
+
+  .mint {
+    background: #203c32;
+
+    color: #75b69a;
+  }
+
+
+  .red {
+    background: #432c2e;
+
+    color: #d58b8b;
+  }
+
+
+  .gray {
+    background: #29363d;
+
+    color: #a2b0b7;
+  }
+
+
+  .theme-toggle-group {
+    background: #243740;
+
+    border-color: #304953;
+  }
+
+
+  .theme-toggle-btn {
+    color: #9aadb6;
+  }
+
+
+  .theme-toggle-btn--active {
+    background: #294653;
+
+    color: #78b9d5;
+
+    box-shadow:
+      0 1px 4px rgba(0, 0, 0, 0.25);
+  }
+
+
+  .theme-toggle-btn:hover:not(.theme-toggle-btn--active) {
+    background: #2a414b;
+
+    color: #c3d3da;
+  }
+
+
+  .footer {
+    color: #71858f;
+  }
+}
+
+
+/* =========================================================
+   END OF SETTINGS CSS
+   ========================================================= */

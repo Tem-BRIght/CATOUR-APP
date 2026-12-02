@@ -27,6 +27,14 @@ const MAX_CATALOG_ITEMS = 25;
 const MAX_HISTORY_ITEMS = 10;
 /** Cap on how many destinations the AI is allowed to recommend at once. */
 const MAX_RECOMMENDATIONS = 5;
+const MAX_GROQ_MESSAGE_CHARS = 5000;
+
+function compactGroqMessage(content: string | undefined | null): string {
+  const cleaned = String(content ?? '').replace(/\s+/g, ' ').trim();
+  if (!cleaned) return '';
+  if (cleaned.length <= MAX_GROQ_MESSAGE_CHARS) return cleaned;
+  return `${cleaned.slice(0, MAX_GROQ_MESSAGE_CHARS - 1).trimEnd()}…`;
+}
 
 // Lightweight intent detection so we can hand ALI real numbers and verified details
 // instead of letting the model guess or hallucinate them.
@@ -94,6 +102,7 @@ export interface AskAIGuideParams {
   history?: ChatTurn[];
   destinations: Destination[];
   coords?: { latitude: number; longitude: number } | null;
+  onProgress?: (stage: string) => void;
 }
 
 // ── System prompt ─────────────────────────────────────────────────────────────
@@ -680,8 +689,8 @@ Respond ONLY with a valid JSON array, no markdown, no code fences.`;
   try {
     const result = await callGroqChat({
       messages: [
-        { role: 'system', content: systemPrompt },
-        { role: 'user', content: userPrompt },
+        { role: 'system', content: compactGroqMessage(systemPrompt) },
+        { role: 'user', content: compactGroqMessage(userPrompt) },
       ],
       temperature: 0.7,
       max_tokens: 1200,
@@ -861,8 +870,10 @@ function generateSmartLocalFallback(
 }
 
 export async function askAIGuide(params: AskAIGuideParams): Promise<AIGuideResponse> {
-  const { uid, message, history = [], destinations, coords } = params;
+  const { uid, message, history = [], destinations, coords, onProgress } = params;
+  const reportProgress = (stage: string) => onProgress?.(stage);
 
+  reportProgress('Preparing local recommendations');
   const ranked = rankDestinations(destinations, coords);
   const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
 
@@ -880,6 +891,7 @@ export async function askAIGuide(params: AskAIGuideParams): Promise<AIGuideRespo
     getAIGuideHistory(uid),
     getRecentConfirmedVisits(uid),
   ]);
+  reportProgress('Checking live place details');
 
   const contextLines: string[] = [];
   if (APP_HELP_INTENT.test(message)) {
@@ -980,13 +992,16 @@ export async function askAIGuide(params: AskAIGuideParams): Promise<AIGuideRespo
     `TOURIST MESSAGE: ${message}`,
   ].filter(Boolean).join('\n\n');
 
-  // Route through groqChat Cloud Function, with instant smart fallback
+  // Route through groqChat Cloud Function, with instant smart fallback.
+  // Keep each individual message below the Cloud Function's 6000-character
+  // validation cap to prevent Firebase rejects while preserving useful context.
   try {
+    reportProgress('Connecting to the AI API');
     const result = await callGroqChat({
       messages: [
-        { role: 'system', content: SYSTEM_PROMPT },
-        ...history.map(turn => ({ role: turn.role, content: turn.text })),
-        { role: 'user', content: userPrompt },
+        { role: 'system', content: compactGroqMessage(SYSTEM_PROMPT) },
+        ...history.map(turn => ({ role: turn.role, content: compactGroqMessage(turn.text) })),
+        { role: 'user', content: compactGroqMessage(userPrompt) },
       ],
       temperature: 0.6,
       max_tokens: 600,
@@ -994,6 +1009,7 @@ export async function askAIGuide(params: AskAIGuideParams): Promise<AIGuideRespo
     });
 
     const text = result.data.reply;
+  reportProgress('Preparing your answer');
     if (!text) return generateSmartLocalFallback(message, ranked, history, showRouteToId);
 
     const parsed = safeParseAIGuideJSON(text, ranked);

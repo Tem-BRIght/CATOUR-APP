@@ -7,7 +7,7 @@ interface Coords {
 
 const GEO_OPTIONS: PositionOptions = {
   enableHighAccuracy: true,
-  timeout: 10000,
+  timeout: 100000,
   maximumAge: 300000, // 5 minutes
 };
 

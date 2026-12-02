@@ -15,6 +15,7 @@
 import { doc, setDoc, getDoc, updateDoc } from 'firebase/firestore';
 import { firestore } from '../firebase';
 import { useState, useEffect, useCallback } from 'react';
+import { usePermissions } from '../context/PermissionsContext';
 // ── Types ─────────────────────────────────────────────────────────────────────
 
 export interface UserName {
@@ -125,16 +126,37 @@ export const updateUserProfile = async (
 };
 
 export function useUserLocation() {
+  const { isGranted } = usePermissions();
+  const mapsEnabled = isGranted('maps');
   const [coords,          setCoords]          = useState<UserCoords | null>(null);
   const [locationLoading, setLocationLoading] = useState(true);
   const [locationError,   setLocationError]   = useState<string | null>(null);
 
   useEffect(() => {
+    if (!mapsEnabled) {
+      setCoords(null);
+      setLocationError('Location is disabled in Privacy Settings.');
+      setLocationLoading(false);
+      return;
+    }
+
     if (!navigator.geolocation) {
       setLocationError('Geolocation is not supported by this browser.');
       setLocationLoading(false);
       return;
     }
+
+    // Get a cached/coarse fix quickly so maps can show the user immediately;
+    // the watcher below can refine it when a better GPS fix arrives.
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setCoords({ latitude: pos.coords.latitude, longitude: pos.coords.longitude });
+        setLocationLoading(false);
+        setLocationError(null);
+      },
+      () => { /* The watcher below may still obtain a fix. */ },
+      { enableHighAccuracy: false, maximumAge: 300_000, timeout: 5_000 },
+    );
 
     const watchId = navigator.geolocation.watchPosition(
       (pos) => {
@@ -150,7 +172,7 @@ export function useUserLocation() {
     );
 
     return () => navigator.geolocation.clearWatch(watchId);
-  }, []);
+  }, [mapsEnabled]);
 
   return { coords, locationLoading, locationError };
 }

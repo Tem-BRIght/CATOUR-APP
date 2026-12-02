@@ -119,7 +119,6 @@ const Settings: React.FC = () => {
       case 'Privacy Settings': router.push('/settings/permissions');       break;
       case 'Help Center':      router.push('/settings/help');               break;
       case 'Contact Support':  router.push('/settings/contact-support');    break;
-      case 'Report Problem':   router.push('/settings/report-problem');     break;
       case 'About App':        router.push('/settings/about');              break;
       case 'Terms & Privacy':  router.push('/settings/terms');              break;
       case 'Change Password': router.push('/settings/change-password');     break;
@@ -328,7 +327,6 @@ const Settings: React.FC = () => {
           <div className="card">
             <Item icon={helpCircleOutline} color="cyan" label="Help Center"     onClick={() => onItemClick('Help Center')}     />
             <Item icon={headsetOutline}    color="mint" label="Contact Support" onClick={() => onItemClick('Contact Support')} />
-            <Item icon={warningOutline}    color="red"  label="Report Problem"  onClick={() => onItemClick('Report Problem')}  />
           </div>
         </div>
 

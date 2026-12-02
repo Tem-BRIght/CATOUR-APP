@@ -4,7 +4,12 @@ import { initializeApp, getApps, getApp, FirebaseApp } from 'firebase/app';
 import { getFunctions, Functions } from 'firebase/functions';
 import { getMessaging, isSupported, Messaging } from 'firebase/messaging';
 import { getAuth, Auth } from 'firebase/auth';
-import { getFirestore, Firestore } from 'firebase/firestore';
+import {
+  getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  Firestore,
+} from 'firebase/firestore';
 import { getStorage, FirebaseStorage } from 'firebase/storage';
 
 const firebaseConfig = {
@@ -17,7 +22,9 @@ const firebaseConfig = {
   appId:             import.meta.env.VITE_FIREBASE_APP_ID,
 };
 
-const app: FirebaseApp = getApps().length ? getApp() : initializeApp(firebaseConfig);
+const existingApps = getApps();
+const appWasAlreadyInitialized = existingApps.length > 0;
+const app: FirebaseApp = appWasAlreadyInitialized ? getApp() : initializeApp(firebaseConfig);
 
 export function getAuthActionCodeSettings(path = '/login') {
   const origin = typeof window !== 'undefined' && window.location?.origin
@@ -31,7 +38,14 @@ export function getAuthActionCodeSettings(path = '/login') {
 }
 
 export const auth:      Auth            = getAuth(app);
-export const firestore: Firestore       = getFirestore(app);
+// Let Firestore select the fastest supported transport and serve repeat reads
+// from IndexedDB while the server refreshes the data in the background.
+export const firestore: Firestore       = appWasAlreadyInitialized
+  ? getFirestore(app)
+  : initializeFirestore(app, {
+      experimentalForceLongPolling: true,
+      localCache: persistentLocalCache(),
+    });
 export const storage:   FirebaseStorage = getStorage(app);
 
 export const functions: Functions = getFunctions(app, 'us-central1');

@@ -64,9 +64,11 @@
       function isTouristCheckingInSession(data, newData) {
         return isSignedIn() &&
           data.touristUids is list && data.touristUids.hasAny([request.auth.uid]) &&
-          newData.diff(data).affectedKeys().hasOnly(['checkedInUids']) &&
+          newData.diff(data).affectedKeys().hasOnly(['checkedInUids', 'tourists']) &&
           newData.checkedInUids is list &&
           newData.checkedInUids.hasAny([request.auth.uid]) &&
+          newData.tourists is list &&
+          newData.tourists.size() == data.tourists.size() &&
           ((!('checkedInUids' in data) && newData.checkedInUids.size() > 0) ||
            (data.checkedInUids is list && newData.checkedInUids.hasAll(data.checkedInUids)));
       }
@@ -111,21 +113,36 @@
       }
 
       match /tourSessionSets/{setId} {
-        allow read: if isSignedIn();
+        // Tour availability is public-facing. Keeping schedule reads public
+        // also prevents auth initialization timing from hiding valid tours.
+        allow read: if true;
         allow create, update, delete: if isAdmin();
 
         match /slots/{slotId} {
-          allow read: if isSignedIn();
+          allow read: if true;
           allow create, delete: if isAdmin();
           allow update: if isAdmin() || (
             isSignedIn() &&
             resource.data.status in ['open', 'full'] &&
             request.resource.data.diff(resource.data).affectedKeys().hasOnly(['bookedCount', 'joinedUserIds', 'status']) &&
             request.resource.data.joinedUserIds is list &&
-            resource.data.joinedUserIds is list &&
+            (!('joinedUserIds' in resource.data) || resource.data.joinedUserIds is list) &&
             (
               request.resource.data.joinedUserIds.hasAny([request.auth.uid]) ||
-              resource.data.joinedUserIds.hasAny([request.auth.uid])
+              (resource.data.joinedUserIds is list && resource.data.joinedUserIds.hasAny([request.auth.uid]))
+            )
+          ) || (
+            isSignedIn() &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['sessionId']) &&
+            request.resource.data.sessionId is string &&
+            getAfter(/databases/$(database)/documents/sessions/$(request.resource.data.sessionId)).data.guideId ==
+              get(/databases/$(database)/documents/tourSessionSets/$(setId)).data.guideId &&
+            (
+              get(/databases/$(database)/documents/tourSessionSets/$(setId)).data.guideId == request.auth.uid ||
+              (
+                getAfter(/databases/$(database)/documents/sessions/$(request.resource.data.sessionId)).data.touristUids is list &&
+                getAfter(/databases/$(database)/documents/sessions/$(request.resource.data.sessionId)).data.touristUids.hasAny([request.auth.uid])
+              )
             )
           );
         }
@@ -179,6 +196,18 @@
           isSignedIn() &&
           resource.data.touristUids is list &&
           request.auth.uid in resource.data.touristUids
+        ) || (
+          // A pending session-set session must be readable by a signed-in
+          // tourist before the join transaction can add that tourist.
+          isSignedIn() &&
+          resource.data.status in ['pending', 'active'] &&
+          resource.data.setId is string &&
+          resource.data.slotId is string
+        ) || (
+          // The first join reads the deterministic session document before
+          // creating it; a missing document contains no private data.
+          isSignedIn() &&
+          !exists(/databases/$(database)/documents/sessions/$(id))
         );
         allow create: if isAdmin() || (
           isSignedIn() && (
@@ -199,7 +228,10 @@
         ) || (
           // Tourist joins via slot booking (session has slotKey, adding tourist+Uids)
           isSignedIn() && resource.data.status == 'pending' &&
-          resource.data.slotKey is string &&
+          (
+            resource.data.slotKey is string ||
+            (resource.data.setId is string && resource.data.slotId is string)
+          ) &&
           request.resource.data.guideId == resource.data.guideId &&
           request.resource.data.touristUids is list &&
           request.resource.data.touristUids.hasAll(resource.data.touristUids) &&
@@ -308,11 +340,31 @@
           get(/databases/$(database)/documents/sessions/$(request.resource.data.sessionId)).data.touristUids.hasAny([
             request.resource.data.touristId
           ]);
-        allow update: if isChatParticipant(resource.data) &&
-          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-            'lastMessage', 'lastMessageSenderId', 'lastMessageAt'
-          ]) &&
-          request.resource.data.lastMessageSenderId == request.auth.uid;
+        allow update: if isChatParticipant(resource.data) && (
+          // sendMessage preview fields
+          (
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'lastMessage', 'lastMessageSenderId', 'lastMessageAt'
+            ]) &&
+            request.resource.data.lastMessageSenderId == request.auth.uid
+          ) || (
+            // Thread-metadata re-sync (getOrCreateChat): a participant may
+            // refresh guide/tourist identity fields as long as the roster
+            // and thread ids are unchanged. getOrCreateChat only writes on
+            // first open (create), so this mainly covers self-healing when
+            // names change after the thread already exists.
+            request.resource.data.participants is list &&
+            request.resource.data.participants.hasAll(resource.data.participants) &&
+            request.resource.data.participants.size() == resource.data.participants.size() &&
+            request.resource.data.guideId == resource.data.guideId &&
+            request.resource.data.touristId == resource.data.touristId &&
+            request.resource.data.sessionId == resource.data.sessionId &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'guideId', 'guideName', 'touristId', 'touristName',
+              'sessionId', 'participants', 'createdAt'
+            ])
+          )
+        );
         allow delete: if false;
 
         match /messages/{messageId} {
@@ -385,16 +437,21 @@
           (resource.data.assignedAdminId == request.auth.uid && request.resource.data.assignedAdminId == resource.data.assignedAdminId))) ||
           (isOwner(resource.data.userId) &&
           request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-            'lastMessage', 'lastMessageAt', 'lastMessageBySenderRole', 'unreadByUser', 'status'
-          ]));
+            'category', 'priority', 'lastMessage', 'lastMessageAt',
+            'lastMessageBySenderRole', 'unreadByAdmin', 'unreadByUser', 'status'
+          ]) &&
+          (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['category', 'priority']) ||
+          (resource.data.status == 'resolved' && request.resource.data.status == 'open')));
         allow delete: if isAdmin() || isOwner(resource.data.userId);
 
         match /messages/{messageId} {
           allow read: if isAdmin() || isOwner(get(/databases/$(database)/documents/supportTickets/$(ticketId)).data.userId);
           allow create: if isSignedIn() && request.resource.data.senderId == request.auth.uid &&
             request.resource.data.senderRole in ['user', 'admin'] &&
-            request.resource.data.text is string && request.resource.data.text.size() > 0 &&
+            request.resource.data.text is string &&
             request.resource.data.text.size() <= 4000 &&
+            (request.resource.data.text.size() > 0 ||
+              ('imageUrl' in request.resource.data && request.resource.data.imageUrl is string && request.resource.data.imageUrl.size() > 0)) &&
             ((request.resource.data.senderRole == 'user' &&
               isOwner(get(/databases/$(database)/documents/supportTickets/$(ticketId)).data.userId)) ||
             (request.resource.data.senderRole == 'admin' &&
@@ -402,12 +459,6 @@
           allow update: if isAdmin() || isOwner(get(/databases/$(database)/documents/supportTickets/$(ticketId)).data.userId);
           allow delete: if false;
         }
-      }
-
-      match /problemReports/{reportId} {
-        allow create: if isSignedIn() && request.resource.data.userId == request.auth.uid;
-        allow read: if isAdmin() || isOwner(resource.data.userId);
-        allow update, delete: if isAdmin() || isOwner(resource.data.userId);
       }
 
       match /counters/{counterId} {

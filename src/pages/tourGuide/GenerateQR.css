@@ -136,6 +136,37 @@
   color: #5a6a7a;
 }
 
+/* Empty (pre-generation) state */
+.qr-empty-overlay {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.6rem;
+  color: #133a61;
+  text-align: center;
+  padding: 1rem;
+}
+
+.qr-empty-overlay ion-icon {
+  font-size: 3.5rem;
+  color: #1a8fe3;
+  opacity: 0.85;
+}
+
+.qr-empty-overlay p {
+  font-size: 1.15rem;
+  font-weight: 700;
+  margin: 0;
+}
+
+.qr-empty-overlay span {
+  font-size: 0.85rem;
+  color: #5a6a7a;
+  line-height: 1.4;
+  max-width: 90%;
+}
+
 /* ── Timer ── */
 .qr-timer {
   display: flex;
@@ -213,6 +244,35 @@
 .slot-btn--selected {
   border: 2px solid #0d2f6e;
   background: #eaf1ff;
+}
+
+/* ── Tour type selector ── */
+.generate-wrapper ion-item {
+  width: 100%;
+  max-width: 320px;
+  --background: #ffffff;
+  --border-radius: 1rem;
+  --padding-start: 1rem;
+  --padding-end: 0.5rem;
+  --inner-padding-end: 0;
+  border: 1.5px solid #dde8f5;
+  border-radius: 1rem;
+  min-height: 3.6rem;
+  box-shadow: 0 1px 2px rgba(13, 47, 110, 0.04);
+}
+
+.generate-wrapper ion-item ion-label {
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: #133a61;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.generate-wrapper ion-item ion-select {
+  color: #133a61;
+  font-weight: 600;
+  max-width: 60%;
 }
 
 .refresh-btn {

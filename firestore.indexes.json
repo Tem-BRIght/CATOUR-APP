@@ -128,7 +128,8 @@
     {
       "collectionGroup": "activityLog",
       "fieldPath": "createdAt",
-      "ttl": true
+      "ttl": true,
+      "indexes": []
     }
   ]
 }

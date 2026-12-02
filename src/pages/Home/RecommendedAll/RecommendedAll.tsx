@@ -8,7 +8,7 @@ import {
 import { useHistory } from 'react-router-dom';
 import { star, location, heart, heartOutline, funnelOutline, close } from 'ionicons/icons';
 import { useAuth } from '../../../context/AuthContext';
-import { fetchRecommendedDestinations } from '../../../services/destinationService';
+import { subscribeRecommendedDestinations } from '../../../services/destinationService';
 import { toggleFavorite, subscribeFavoriteIds } from '../../../services/favoritesService';
 import { useUserLocation } from '../../../services/useUserLocation';
 import { formatDistance } from '../../../services/distance';
@@ -33,23 +33,19 @@ const RecommendedAll: React.FC = () => {
   const [sortBy, setSortBy]             = useState<'rating' | 'distance' | 'name'>('rating');
   const [showSort, setShowSort]         = useState(false);
 
-  // ── Load destinations ────────────────────────────────────────────────────
+  // ── Real-time destinations ───────────────────────────────────────────────
   useEffect(() => {
-    (async () => {
-      try {
-        const data = await fetchRecommendedDestinations();
-        setDestinations(
-          (data ?? []).filter(
-            d => (d as any).status !== 'Temporarily Closed' &&
-                 (d as any).tempStatus !== 'Temporarily Closed'
-          )
-        );
-      } catch (err) {
-        console.error(err);
-      } finally {
-        setLoading(false);
-      }
-    })();
+    const unsubscribe = subscribeRecommendedDestinations(data => {
+      setDestinations(
+        (data ?? []).filter(
+          d => (d as any).status !== 'Temporarily Closed' &&
+               (d as any).tempStatus !== 'Temporarily Closed'
+        )
+      );
+      setLoading(false);
+    });
+
+    return () => unsubscribe();
   }, []);
 
   // ── Real-time favorites ──────────────────────────────────────────────────

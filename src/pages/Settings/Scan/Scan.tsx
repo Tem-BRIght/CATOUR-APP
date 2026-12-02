@@ -24,6 +24,7 @@ import { Html5Qrcode, Html5QrcodeSupportedFormats } from 'html5-qrcode';
 import { collection, addDoc, doc, getDoc } from 'firebase/firestore';
 import { fetchDestinationById } from '../../../services/destinationService';
 import { useProximityAIOptional } from '../../../context/Proximityaicontext';
+import { usePermissions } from '../../../context/PermissionsContext';
 import { auth, firestore } from '../../../firebase';
 import { Destination } from '../../../types';
 import { createNotification, notifyVisitRecorded } from '../../../services/notificationsService';
@@ -130,6 +131,8 @@ function extractDestinationId(raw: string): string | null {
 // ─────────────────────────────────────────────────────────────────────────────
 const Scan: React.FC = () => {
   const router = useIonRouter();
+  const { isGranted } = usePermissions();
+  const cameraEnabled = isGranted('camera');
   // Optional: Scan still works fully (session join, destination check-in,
   // visit logging) even if <ProximityAIProvider> isn't wired into App.tsx yet.
   const proximityAI = useProximityAIOptional();
@@ -156,6 +159,11 @@ const Scan: React.FC = () => {
 
   // ── Start camera ───────────────────────────────────────────────────────────
   const startScanner = useCallback(async () => {
+    if (!cameraEnabled) {
+      setCameraErr('Camera is disabled in Privacy Settings.');
+      return;
+    }
+
     setCameraErr('');
     setScanResult(null);
     setResultMsg('');
@@ -183,7 +191,7 @@ const Scan: React.FC = () => {
           : 'Could not start camera. Make sure no other app is using it.'
       );
     }
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [cameraEnabled]);
 
   // ── Stop camera ────────────────────────────────────────────────────────────
   const stopScanner = useCallback(async () => {
@@ -199,9 +207,10 @@ const Scan: React.FC = () => {
 
   // ── Lifecycle ──────────────────────────────────────────────────────────────
   useEffect(() => {
-    startScanner();
+    if (cameraEnabled) startScanner();
+    else void stopScanner();
     return () => { stopScanner(); };
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [cameraEnabled, startScanner, stopScanner]);
 
   // ── Handle scan result ─────────────────────────────────────────────────────
   const handleScanSuccess = useCallback(async (raw: string) => {
@@ -213,6 +222,7 @@ const Scan: React.FC = () => {
     const sessionId = extractSessionId(raw);
 
     if (sessionId) {
+      let checkedInSessionId = sessionId;
       try {
         const user = auth.currentUser;
         if (!user) {
@@ -261,12 +271,31 @@ const Scan: React.FC = () => {
           return;
         }
 
-        await checkInTouristToSession(sessionId, user.uid);
-        await createNotification({
+        checkedInSessionId = await checkInTouristToSession(sessionId, user.uid);
+        try {
+          const storageKey = `catour:checked-in-sessions:${user.uid}`;
+          const stored = JSON.parse(localStorage.getItem(storageKey) || '[]') as string[];
+          localStorage.setItem(storageKey, JSON.stringify([
+            checkedInSessionId,
+            ...stored.filter((id) => id !== checkedInSessionId),
+          ].slice(0, 20)));
+        } catch {
+          // The direct navigation below still works when storage is unavailable.
+        }
+        void createNotification({
           userId: user.uid,
           type: 'location',
           title: 'Attendance confirmed',
-          message: `Your attendance is confirmed for ${sessionData.destinationName || 'this tour'}.`,
+          // Name the tour type (e.g. "Special Tour"), falling back to the
+          // destination name only when no tour type is stored on the session.
+          message: `Your attendance is confirmed for ${
+            sessionData.tourTypeName && sessionData.tourTypeName !== 'Tour'
+              ? sessionData.tourTypeName
+              : sessionData.destinationName || 'this tour'
+          }.`,
+          dedupeKey: `attendance:${sessionData.tourTypeId || sessionData.tourTypeName || sessionData.destinationName || checkedInSessionId}:${String(sessionData.startTime || '').slice(0, 10)}`,
+        }).catch((notificationError) => {
+          console.warn('[Scan] attendance notification failed:', notificationError);
         });
       } catch (err: any) {
         console.warn('[Scan] session join failed:', err);
@@ -285,7 +314,7 @@ const Scan: React.FC = () => {
       setResultMsg('Joining tour session…');
 
       // Navigate to the tour session page
-      setTimeout(() => router.push(`/tour-session/${sessionId}`, 'forward'), 800);
+      setTimeout(() => router.push(`/tour-session/${checkedInSessionId}`, 'forward'), 800);
       return;
     }
 

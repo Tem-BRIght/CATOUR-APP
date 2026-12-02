@@ -24,13 +24,14 @@ import {
   IonIcon,
   IonSpinner,
 } from '@ionic/react';
-import { sendOutline, headsetOutline, timeOutline } from 'ionicons/icons';
+import { sendOutline, headsetOutline, timeOutline, imageOutline, closeCircleOutline } from 'ionicons/icons';
 import {
   collection, doc, onSnapshot, orderBy, query,
   serverTimestamp, setDoc, updateDoc,
 } from 'firebase/firestore';
+import { getDownloadURL, ref as storageRef, uploadBytes } from 'firebase/storage';
 import { useAuth } from '../../../context/AuthContext';
-import { firestore } from '../../../firebase';
+import { firestore, storage } from '../../../firebase';
 import './SupportChat.css';
 
 interface TicketMessage {
@@ -38,6 +39,7 @@ interface TicketMessage {
   senderId: string;
   senderRole: 'user' | 'admin';
   text: string;
+  imageUrl?: string;
   createdAt: any;
 }
 
@@ -66,6 +68,8 @@ const SupportChat: React.FC = () => {
   const [draft, setDraft] = useState('');
   const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
+  const [attachment, setAttachment] = useState<File | null>(null);
+  const [attachmentPreview, setAttachmentPreview] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -92,35 +96,55 @@ const SupportChat: React.FC = () => {
 
   const handleSend = async () => {
     const text = draft.trim();
-    if (!text || !user?.uid || !ticketId || sending) return;
+    if ((!text && !attachment) || !user?.uid || !ticketId || sending) return;
+    if (ticket?.status === 'resolved') {
+      history.push('/settings/contact-support');
+      return;
+    }
 
     try {
       setSending(true);
       const ticketRef = doc(firestore, 'supportTickets', ticketId);
       const messageRef = doc(collection(ticketRef, 'messages'));
-      const reopening = ticket?.status === 'resolved';
+      let imageUrl: string | null = null;
+      if (attachment) {
+        const imageRef = storageRef(storage, `supportAttachments/${user.uid}/${ticketId}/${Date.now()}-${attachment.name}`);
+        await uploadBytes(imageRef, attachment, { contentType: attachment.type });
+        imageUrl = await getDownloadURL(imageRef);
+      }
 
       await setDoc(messageRef, {
         senderId: user.uid,
         senderRole: 'user',
         text,
+        ...(imageUrl ? { imageUrl } : {}),
         createdAt: serverTimestamp(),
         readAt: null,
       });
       await updateDoc(ticketRef, {
-        lastMessage: text,
+        lastMessage: text || 'Photo attachment',
         lastMessageAt: serverTimestamp(),
         lastMessageBySenderRole: 'user',
         unreadByAdmin: true,
         unreadByUser: false,
-        ...(reopening ? { status: 'in-progress' } : {}),
       });
       setDraft('');
+      setAttachment(null);
+      setAttachmentPreview(null);
     } catch (err) {
       console.error('[SupportChat] failed to send message', err);
     } finally {
       setSending(false);
     }
+  };
+
+  const handleAttachment = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    if (!file.type.startsWith('image/') || file.size > 20 * 1024 * 1024) return;
+    setAttachment(file);
+    setAttachmentPreview(URL.createObjectURL(file));
   };
 
   const status = touristStatus(ticket);
@@ -161,6 +185,11 @@ const SupportChat: React.FC = () => {
               >
                 <div className={`chat-bubble${item.senderRole === 'user' ? ' chat-bubble--mine' : ''}`}>
                   {item.senderRole === 'admin' && <span className="chat-bubble-sender">Support</span>}
+                  {item.imageUrl && (
+                    <a href={item.imageUrl} target="_blank" rel="noreferrer" className="chat-attachment-link">
+                      <img className="chat-attachment" src={item.imageUrl} alt="Support attachment - open full size" />
+                    </a>
+                  )}
                   <p>{item.text}</p>
                   <span className="chat-bubble-time">{messageTime(item.createdAt)}</span>
                 </div>
@@ -173,13 +202,25 @@ const SupportChat: React.FC = () => {
         {isResolved && (
           <div className="support-chat-resolved-note">
             <IonIcon icon={timeOutline} />
-            This conversation was marked resolved. Sending a message will reopen it.
+              This conversation was resolved. Start a new conversation from Contact Support for further help.
           </div>
         )}
       </IonContent>
 
       <IonFooter className="support-chat-footer">
+        {attachmentPreview && (
+          <div className="support-chat-attachment-preview">
+            <img src={attachmentPreview} alt="Selected support attachment" />
+            <button type="button" aria-label="Remove photo" onClick={() => { setAttachment(null); setAttachmentPreview(null); }}>
+              <IonIcon icon={closeCircleOutline} />
+            </button>
+          </div>
+        )}
         <div className="support-chat-input-row">
+          <label className="support-chat-attach-button" aria-label="Add photo">
+            <IonIcon icon={imageOutline} />
+            <input type="file" accept="image/*" onChange={handleAttachment} hidden />
+          </label>
           <IonTextarea
             className="support-chat-input"
             placeholder="Type a message…"
@@ -191,7 +232,7 @@ const SupportChat: React.FC = () => {
           <IonButton
             type="button"
             className="support-chat-send"
-            disabled={!draft.trim() || sending}
+            disabled={(!draft.trim() && !attachment) || sending}
             onClick={handleSend}
           >
             <IonIcon icon={sendOutline} slot="icon-only" />

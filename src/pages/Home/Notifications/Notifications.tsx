@@ -9,6 +9,7 @@ import {
   notificationsOutline, checkmarkOutline, qrCodeOutline,
   chatbubblesOutline, calendarOutline,
 } from 'ionicons/icons';
+import { useHistory } from 'react-router-dom';
 import { useAuth } from '../../../context/AuthContext';
 import {
   AppNotification, NotifType,
@@ -55,6 +56,7 @@ function isReservationNotification(notif: AppNotification): boolean {
 // ── Component ─────────────────────────────────────────────────────────────────
 
 const Notifications: React.FC = () => {
+  const history = useHistory();
   const { user } = useAuth();
 
   const [notifs,   setNotifs]   = useState<AppNotification[]>([]);
@@ -75,6 +77,16 @@ const Notifications: React.FC = () => {
 
   // ── Actions ─────────────────────────────────────────────────────────────────
 
+  // Chat notifications (type 'reply'/'new_message' with a chatId) deep-link
+  // to the tourist's conversation with the guide. chatId = "{sessionId}_{touristId}".
+  const openChatNotification = (notif: AppNotification): boolean => {
+    if ((notif.type !== 'reply' && notif.type !== 'new_message') || !notif.chatId) return false;
+    const separatorIndex = notif.chatId.lastIndexOf('_');
+    if (separatorIndex <= 0) return false;
+    history.push(`/tour-chat/${notif.chatId.slice(0, separatorIndex)}`);
+    return true;
+  };
+
   const handleMarkRead = (notif: AppNotification) => {
     if (notif.unread && user?.uid) {
       // Optimistic UI update
@@ -82,6 +94,7 @@ const Notifications: React.FC = () => {
       markNotifRead(user.uid, notif.id);
     }
 
+    openChatNotification(notif);
   };
 
   const handleMarkAllRead = () => {
@@ -162,7 +175,9 @@ const Notifications: React.FC = () => {
                   {items.map(notif => {
                     const meta = isReservationNotification(notif)
                       ? TYPE_META.reserved
-                      : TYPE_META[notif.type] ?? TYPE_META.info;
+                      : (notif.type === 'reply' && notif.chatId)
+                        ? TYPE_META.new_message
+                        : TYPE_META[notif.type] ?? TYPE_META.info;
                     return (
                       <div
                         key={notif.id}

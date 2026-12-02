@@ -17,7 +17,7 @@ import {
   timeOutline,
   qrCodeOutline,
 } from 'ionicons/icons';
-import { doc, getDoc, collection, query, where, onSnapshot } from 'firebase/firestore';
+import { doc, collection, query, where, onSnapshot } from 'firebase/firestore';
 import { firestore } from '../../firebase';
 import { useAuth } from '../../context/AuthContext';
 import './Home.css';
@@ -34,46 +34,36 @@ const Home: React.FC = () => {
 
   useEffect(() => {
     if (!currentUser) return;
-    const fetchName = async () => {
-      try {
-        let name = '';
-        let avatar = '';
-        const [userSnap, guideSnap] = await Promise.all([
-          getDoc(doc(firestore, 'users', currentUser.uid)),
-          getDoc(doc(firestore, 'tourGuides', currentUser.uid)),
-        ]);
+    let userData: Record<string, any> | null = null;
+    let guideData: Record<string, any> | null = null;
 
-        // 1. Try users collection
-        if (userSnap.exists()) {
-          const data = userSnap.data();
-          const first = data?.name?.firstname || '';
-          const last = data?.name?.surname || '';
-          if (first || last) name = `${first} ${last}`.trim();
-          avatar = data?.img || data?.photoUrl || '';
-        }
+    const updateProfileHeader = () => {
+      const userName = userData
+        ? `${userData['name']?.firstname || ''} ${userData['name']?.surname || ''}`.trim()
+        : '';
+      const guideNameValue = guideData
+        ? `${guideData['firstName'] || guideData['firstname'] || ''} ${guideData['lastName'] || guideData['lastname'] || ''}`.trim()
+        : '';
+      const name = userName || guideNameValue;
+      const avatar = userData?.['img'] || userData?.['photoUrl'] || guideData?.['photoUrl'] || guideData?.['img'] || '';
 
-        // 2. Fallback to tourGuides
-        if (!name || !avatar) {
-          if (guideSnap.exists()) {
-            const data = guideSnap.data();
-            if (!name) {
-              const first = data['firstName'] || data['firstname'] || '';
-              const last = data['lastName'] || data['lastname'] || '';
-              if (first || last) name = `${first} ${last}`.trim();
-            }
-            if (!avatar) {
-              avatar = data['photoUrl'] || data['img'] || '';
-            }
-          }
-        }
-
-        if (name) setGuideName(name);
-        if (avatar) setAvatarUrl(avatar);
-      } catch (err) {
-        console.error('Failed to load guide name:', err);
-      }
+      if (name) setGuideName(name);
+      if (avatar) setAvatarUrl(avatar);
     };
-    fetchName();
+
+    const unsubscribeUser = onSnapshot(doc(firestore, 'users', currentUser.uid), (snapshot) => {
+      userData = snapshot.exists() ? snapshot.data() : null;
+      updateProfileHeader();
+    }, (err) => console.error('Failed to listen for user profile updates:', err));
+    const unsubscribeGuide = onSnapshot(doc(firestore, 'tourGuides', currentUser.uid), (snapshot) => {
+      guideData = snapshot.exists() ? snapshot.data() : null;
+      updateProfileHeader();
+    }, (err) => console.error('Failed to listen for guide profile updates:', err));
+
+    return () => {
+      unsubscribeUser();
+      unsubscribeGuide();
+    };
   }, [currentUser]);
 
   // ── Real-time check for an active session ─────────────────────────────
@@ -99,11 +89,17 @@ const Home: React.FC = () => {
           return;
         }
 
-        const activeSessionDoc = snap.docs.find((doc) => (doc.data() as any).status === 'active');
-        const pendingJoinedDoc = snap.docs.find((doc) => {
+        const hasCheckedInTourist = (doc: typeof snap.docs[number]) => {
           const data = doc.data() as any;
-          return data.status === 'pending' && Array.isArray(data.tourists) && data.tourists.length > 0;
-        });
+          return Array.isArray(data.checkedInUids) && data.checkedInUids.length > 0;
+        };
+
+        const activeSessionDoc = snap.docs.find((doc) => (
+          (doc.data() as any).status === 'active' && hasCheckedInTourist(doc)
+        ));
+        const pendingJoinedDoc = snap.docs.find((doc) => (
+          (doc.data() as any).status === 'pending' && hasCheckedInTourist(doc)
+        ));
 
         const selectedDoc = activeSessionDoc || pendingJoinedDoc;
         if (!selectedDoc) {
@@ -180,7 +176,7 @@ const Home: React.FC = () => {
                     <IonIcon icon={timeOutline} />
                   </div>
                   <h4>History</h4>
-                  <p>Past activities and upcoming tour session</p>
+                  <p>Past activities</p>
                 </div>
               </IonCol>
             </IonRow>

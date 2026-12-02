@@ -9,7 +9,7 @@ CATOUR APP CAPABILITIES FOR TOURISTS:
 - Notifications: Read session, check-in, destination, and support updates. Tap a notification to open the related screen.
 - AI Guide: Ask about Pasig destinations, food, parks, history, hours, fees, safety, weather, accessibility, routes, or itinerary ideas. Place cards can open destination details, and route requests can open an in-app map. The microphone supports voice questions and the speaker controls read answers aloud.
 - AI Proximity: When location permission is enabled, ALI can introduce an enabled destination nearby. In the talking panel, use pause/resume, hold the microphone to ask a question, refresh the microphone, view the route map, open the full AI Guide, or dismiss the panel. It can also answer general Pasig questions when no destination is active.
-- Settings: Profile edits personal information and photo; Verify Email/Phone manages account verification; Change Password updates credentials; Privacy Settings manages permissions; Help Center answers common app questions; Contact Support opens support chat; Report Problem sends an issue; About App shows app information; Terms & Privacy shows the legal terms; Log Out signs out safely.
+- Settings: Profile edits personal information and photo; Verify Email/Phone manages account verification; Change Password updates credentials; Privacy Settings manages permissions; Help Center answers common app questions; Contact Support opens support chat; About App shows app information; Terms & Privacy shows the legal terms; Log Out signs out safely.
 - Tour guide-only features are not tourist actions: Generate QR, Tourist List, History, Analytics, and guide profile tools are for approved tour guides.
 
 HOW THE CATOUR SYSTEM WORKS:

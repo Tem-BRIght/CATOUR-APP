@@ -1,52 +1,143 @@
-ion-toolbar {
-  position: sticky;
-  top: 0;
-  z-index: 10;
-  --background: transparent;
+/* Catour — Signup flow styles (signup1 → signup2 → signup3)
+   Scoped under .signup-page so nothing leaks into other screens. */
+
+.signup-page {
+  --su-navy:      #0d2f6e;
+  --su-blue:      #3b92ff;
+  --su-blue-soft: rgba(59, 146, 255, 0.14);
+  --su-ink:       #101828;
+  --su-muted:     #667085;
+  --su-line:      #e4e9f0;
+  --su-field:     #f4f6fa;
+  --su-card:      #ffffff;
+  --su-success:   #12b76a;
+  --su-danger:    #e5484d;
+  --su-radius:    14px;
+
+  --background: linear-gradient(180deg, #ffffff 0%, #eaf3ff 55%, #d9e9ff 100%);
 }
 
-.logo-wrap{
-  display:flex;
-  justify-content:center;
-  margin: 3rem auto 8px auto;
+.signup-page .signup-toolbar {
+  --background: transparent;
+  --border-width: 0;
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 10;
+}
+
+.signup-page .logo-wrap {
+  display: flex;
+  justify-content: center;
+  margin: 3.5rem auto 8px;
   width: 120px;
   height: 80px;
 }
 
-.formSubtitle{
-  text-align:center;
-  font-size:22px;
-  font-weight:700;
-  margin: 0 20px 6px;
-  color:#111827;
+.signup-page .logo {
+  width: 120px;
+  height: auto;
+  display: block;
+  filter: drop-shadow(0 6px 14px rgba(13, 47, 110, 0.18));
 }
 
-.logo{
-  width:120px;
-  height:auto;
-  display:block;
+.signup-page .title {
+  text-align: center;
+  color: var(--su-navy);
+  font-weight: 800;
+  font-size: 20px;
+  margin: 12px 0 4px;
+  letter-spacing: 0.3px;
 }
-.title{
-  text-align:center;
-  color: #0d2f6e;
-  font-weight:700;
-  font-size: 18px;
-  margin:12px 0 4px;
+
+.signup-page .subtitle {
+  text-align: center;
+  color: var(--su-muted);
+  margin: 0 0 18px;
+  font-size: 11.5px;
+  letter-spacing: 1.4px;
 }
-.subtitle{
-  text-align:center;
-  color:#4b5563;
-  margin:0 0 16px;
-  font-size: 12px;
-  letter-spacing: 0.2px;
-}
-.login-card{
-  width:100%;
-  flex-direction: column;
-  max-width:460px;
+
+.signup-page .login-card {
+  width: 100%;
+  max-width: 462px;
   margin: 0 auto;
   padding: 12px;
   box-sizing: border-box;
+}
+
+/* ── Progress indicator ──────────────────────────────────────────────── */
+.signup-page .signup-progress {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 20px;
+  padding: 12px 0 4px;
+}
+
+.signup-page .progress-step {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.signup-page .step-number {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+  font-weight: 700;
+  transition: background 0.25s ease, box-shadow 0.25s ease, transform 0.25s ease;
+}
+
+.signup-page .progress-step.completed .step-number {
+  background: var(--su-success);
+  color: #fff;
+}
+
+.signup-page .progress-step.active .step-number {
+  background: var(--su-navy);
+  color: #fff;
+  box-shadow: 0 0 0 5px var(--su-blue-soft);
+  transform: scale(1.05);
+}
+
+.signup-page .progress-step:not(.completed):not(.active) .step-number {
+  background: var(--su-line);
+  color: var(--su-muted);
+}
+
+.signup-page .progress-line {
+  width: 44px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--su-line);
+  margin: 0 10px;
+  margin-bottom: 20px; /* align with circle centers, not labels */
+  transition: background 0.25s ease;
+}
+
+.signup-page .progress-line.completed,
+.signup-page .progress-line.active {
+  background: var(--su-success);
+}
+
+.signup-page .step-label {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--su-muted);
+  text-align: center;
+  white-space: nowrap;
+}
+
+.signup-page .progress-step.active .step-label {
+  color: var(--su-navy);
+  font-weight: 700;
 }
 
 /* ── Progress Indicator ───────────────────────────────────────────────── */
@@ -120,124 +211,178 @@ ion-toolbar {
   font-weight: 700;
 }
 
-/* ── Card & Form ──────────────────────────────────────────────────────── */
-.form{
+/* ── Card & form ─────────────────────────────────────────────────────── */
+.signup-page .form {
   display: flex;
   flex-direction: column;
-  padding: 32px 28px;
+  padding: 26px 24px 24px;
   border-radius: 24px;
   margin: auto;
-  gap: 14px;
-  background-color: #ffffff;
-  box-shadow: 0 18px 40px rgba(31, 78, 121, 0.12);
+  gap: 12px;
+  background-color: var(--su-card);
+  box-shadow: 0 24px 48px -12px rgba(13, 47, 110, 0.18);
 }
 
-.login-link{
-  text-align:center;
-  margin-top:16px;
+.signup-page .formSubtitle {
+  text-align: center;
+  font-size: 21px;
+  font-weight: 800;
+  margin: 0 20px 2px;
+  color: var(--su-ink);
 }
 
-.link-login{
-  color:#000;
-  text-decoration:none;
+.signup-page .form-hint {
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--su-muted);
+  margin: 0 0 6px;
 }
 
-.checkbox-row{
-  display:flex;
-  align-items:center;
-  gap:10px;
-  margin-left:2px;
+/* ── Inputs ──────────────────────────────────────────────────────────── */
+.signup-page ion-label,
+.signup-page .signup-3-label {
+  color: var(--su-ink) !important;
+  font-weight: 600 !important;
+  font-size: 13px !important;
+  margin-bottom: 6px !important;
+  display: block !important;
+  line-height: 1.4 !important;
 }
 
-.checkbox-label{
-  font-size:14px;
-  color:#111827;
+.signup-page .input-item {
+  --border-radius: var(--su-radius);
+  --padding-start: 16px;
+  --inner-padding-end: 16px;
+  --border-color: var(--su-line);
+  --border-width: 1px;
+  --background: var(--su-field);
+  --highlight-color-focused: var(--su-blue);
+  --highlight-color-valid: var(--su-blue);
+  min-height: 48px;
+  margin-bottom: 2px;
+  transition: box-shadow 0.15s ease, background 0.15s ease;
 }
 
-.next-button{
-  background-color:#0d2f6e;
-  color:#FFFFFF;
-  font-weight:600;
-  border-radius:8px;
-  transition: filter 0.15s ease;
+.signup-page .input-item.item-has-focus {
+  --background: #ffffff;
+  --border-color: var(--su-blue);
+  --border-width: 1.5px;
+  box-shadow: 0 2px 12px var(--su-blue-soft);
 }
-.next-button:hover{
-  filter: brightness(1.05);
+
+.signup-page .text-input {
+  --placeholder-color: #98a2b3;
+  --placeholder-opacity: 1;
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--su-ink);
 }
-.next-button a{
-  color:#FFFFFF;
-  text-decoration:none;
+
+.signup-page .input-icon {
+  color: #98a2b3;
+  font-size: 19px;
+  margin-right: 12px;
 }
-.login-button{
-  --background: #0d2f6e;
-  --background-hover: #2f6fe6;
+
+.signup-page .password-toggle {
+  --color: #98a2b3;
+  color: #98a2b3;
+  font-size: 20px;
+  cursor: pointer;
+  padding: 6px;
+  margin-right: -6px;
+  transition: color 0.15s ease;
+}
+
+.signup-page .password-toggle:hover {
+  color: var(--su-navy);
+}
+
+/* ── Checkbox (suffix "None" on step 1) ──────────────────────────────── */
+.signup-page .checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-left: 2px;
+}
+
+.signup-page .checkbox-label {
+  font-size: 13.5px;
+  color: var(--su-ink);
+}
+
+/* ── Buttons ─────────────────────────────────────────────────────────── */
+.signup-page .login-button {
+  --background: linear-gradient(135deg, var(--su-navy) 0%, #16408f 55%, var(--su-blue) 130%);
+  --background-hover: linear-gradient(135deg, #123a80 0%, #1a4a9e 55%, var(--su-blue) 130%);
+  --background-activated: linear-gradient(135deg, #0a2558 0%, #123a80 55%, #2f7fe6 130%);
   --color: #ffffff;
-  --border-radius: 10px;
-  font-weight: 600;
-  height: 48px;
-  margin-top: 6px;
+  --box-shadow: 0 10px 22px -6px rgba(13, 47, 110, 0.45);
+  font-weight: 700;
+  height: 50px;
+  margin-top: 8px;
   text-transform: none;
   letter-spacing: 0.2px;
+  font-size: 15px;
 }
 
-.age-validation-label {
+/* ── Age validation hint (step 3) ────────────────────────────────────── */
+.signup-page .age-validation-label {
   display: block;
-  margin-top: -8px;
-  color: #6b7280;
+  margin-top: -6px;
+  color: var(--su-muted);
   font-size: 12px;
   font-weight: 500;
 }
 
-.age-validation-label--error {
-  color: #dc2626;
+.signup-page .age-validation-label--error {
+  color: var(--su-danger);
 }
 
-/* ── Photo Upload ─────────────────────────────────────────────────────── */
-.photo-upload {
+/* ── Photo upload (step 3) ───────────────────────────────────────────── */
+.signup-page .photo-upload {
   display: flex;
   flex-direction: column;
   align-items: center;
   margin-bottom: 8px;
 }
 
-.photo-upload h3 {
-  margin-bottom: 15px;
-  color: #333;
-  font-weight: 600;
-}
-
-.photo-container {
+.signup-page .photo-container {
+  --avatar-size: 152px;
   position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  height: 108px;
-  width: 108px;
+  height: var(--avatar-size);
+  width: var(--avatar-size);
   margin: 0 auto;
 }
 
-.profile-avatar,
-.userprofile-avatar {
-  width: 100px;
-  height: 100px;
+.signup-page .profile-avatar {
+  /* Explicitly override the global .profile-avatar min/max clamps
+     (tourGuide/Home.css) that would otherwise shrink the circle to 44px. */
+  width: var(--avatar-size);
+  height: var(--avatar-size);
+  min-width: var(--avatar-size);
+  min-height: var(--avatar-size);
+  max-width: var(--avatar-size);
+  max-height: var(--avatar-size);
   margin: 0 auto;
-  border: 3px solid #e0e0e0;
-  transition: border-color 0.25s ease;
+  border: 4px solid var(--su-line);
+  transition: border-color 0.25s ease, box-shadow 0.25s ease;
 }
 
-.profile-avatar.has-photo,
-.userprofile-avatar.has-photo {
-  border-color: #0d2f6e;
+.signup-page .profile-avatar.has-photo {
+  border-color: var(--su-blue);
+  box-shadow: 0 6px 18px rgba(59, 146, 255, 0.25);
 }
 
-.profile-avatar.no-photo,
-.userprofile-avatar.no-photo {
-  border-color: #dbe2ea;
+.signup-page .profile-avatar.no-photo {
+  border-color: #c6d3e4;
   border-style: dashed;
 }
 
-.profile-avatar .placeholder,
-.userprofile-avatar .placeholder {
+.signup-page .profile-avatar .placeholder {
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -245,21 +390,20 @@ ion-toolbar {
   border-radius: 50%;
   width: 100%;
   height: 100%;
-  background: #f8f9fa;
-  color: #6b7280;
-  font-size: 11px;
-  font-weight: 500;
-  gap: 4px;
+  background: var(--su-field);
+  color: var(--su-muted);
+  font-size: 12.5px;
+  font-weight: 600;
+  gap: 6px;
 }
 
-.profile-avatar .placeholder-icon,
-.userprofile-avatar .placeholder-icon {
-  font-size: 22px;
-  color: #b7bfc9;
+.signup-page .profile-avatar .placeholder-icon {
+  font-size: 34px;
+  color: #98a2b3;
 }
 
-/* Camera badge — sits on the avatar's edge, not floating below it */
-.camera-button {
+/* Camera badge — sits on the avatar's edge */
+.signup-page .camera-button {
   position: absolute;
   bottom: 2px;
   right: 2px;
@@ -268,195 +412,128 @@ ion-toolbar {
   --padding-end: 0;
   --padding-top: 0;
   --padding-bottom: 0;
-  --background: #0d2f6e;
-  --background-hover: #2f6fe6;
+  --background: var(--su-navy);
+  --background-hover: #16408f;
   --color: white;
   --border-radius: 50%;
-  width: 32px;
-  height: 32px;
-  border: 2px solid #fff;
+  width: 44px;
+  height: 44px;
+  border: 3px solid #fff;
   border-radius: 50%;
-  box-shadow: 0 2px 8px rgba(56, 128, 255, 0.35);
+  box-shadow: 0 4px 12px rgba(13, 47, 110, 0.35);
   transition: transform 0.15s ease;
 }
 
-.camera-button::part(native) {
+.signup-page .camera-button::part(native) {
   border-radius: 50%;
 }
 
-.camera-button:hover {
+.signup-page .camera-button:hover {
   transform: scale(1.08);
 }
 
-.camera-button ion-icon {
-  font-size: 16px;
+.signup-page .camera-button ion-icon {
+  font-size: 22px;
 }
 
-.photo-hint {
+.signup-page .photo-hint {
   font-size: 12px;
-  color: #6b7280;
+  color: var(--su-muted);
   margin-top: 10px;
 }
 
-.photo-requirements {
-  font-size: 11px;
-  color: #999;
-  margin-top: 5px;
-}
-
-.confirm-button {
-  margin-top: 20px;
-}
-
-/* ── Enhanced Terms ───────────────────────────────────────────────────── */
-.checkbox-wrapper {
+/* ── Terms (step 3) ──────────────────────────────────────────────────── */
+.signup-page .checkbox-wrapper {
   display: flex;
   align-items: flex-start;
   gap: 10px;
 }
 
-.terms-container {
+.signup-page .terms-container {
   display: flex;
   flex-direction: column;
   margin: 8px 0 0;
   padding: 14px 15px;
-  background: #f8f9fa;
-  border-radius: 10px;
-  border: 1px solid #e9ecef;
+  background: var(--su-field);
+  border-radius: var(--su-radius);
+  border: 1px solid var(--su-line);
 }
 
-.terms-checkbox {
+.signup-page .terms-checkbox {
   margin-top: 2px;
   width: 16px;
   height: 16px;
   flex-shrink: 0;
-  accent-color: #0d2f6e;
+  accent-color: var(--su-navy);
 }
 
-.terms-label {
+.signup-page .terms-label {
   font-size: 13.5px;
   line-height: 1.5;
-  color: #374151;
+  color: #344054;
   flex: 1;
 }
 
-.terms-link {
-  color: #0d2f6e;
+.signup-page .terms-link {
+  color: var(--su-blue);
   text-decoration: none;
   font-weight: 600;
 }
 
-.terms-link:hover {
+.signup-page .terms-link:hover {
   text-decoration: underline;
 }
 
-.terms-error {
-  color: #dc3545;
+.signup-page .terms-error {
+  color: var(--su-danger);
   font-size: 12px;
   margin-top: 8px;
   font-weight: 500;
 }
 
-/* ── Form Labels ──────────────────────────────────────────────────────── */
-ion-label {
-  color: #374151 !important;
-  font-weight: 600 !important;
-  font-size: 13px !important;
-  margin-bottom: 6px !important;
-  display: block !important;
-}
-
-ion-item ion-label {
-  --color: #374151 !important;
-  color: #374151 !important;
-}
-
-.signup-3-label {
-  color: #374151 !important;
-  font-weight: 600 !important;
-  font-size: 13px !important;
-  margin-bottom: 6px !important;
-  display: block !important;
-  line-height: 1.4 !important;
-}
-
-.signup-3-label[slot="start"],
-.signup-3-label[slot="end"] {
-  color: #374151 !important;
-  font-weight: 600 !important;
-}
-
-/* ── Form Header ──────────────────────────────────────────────────────── */
-.form-header {
-  text-align: center;
-  margin-bottom: 25px;
-}
-
-.form-header .formSubtitle {
-  font-size: 18px;
-  font-weight: 700;
-  color: #333;
-  margin-bottom: 5px;
-}
-
-.form-description {
-  font-size: 14px;
-  color: #666;
-  margin: 0;
-}
-
-/* ── Form Items ───────────────────────────────────────────────────────── */
-.input-item {
-  --border-radius: 12px;
-  --padding-start: 16px;
-  --inner-padding-end: 16px;
-  --border-color: #e2e5e9;
-  --background: #ffffff;
-  margin-bottom: 2px;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06);
-  transition: box-shadow 0.15s ease;
-}
-
-.input-item.item-has-focus {
-  --border-color: #0d2f6e;
-  --border-width: 1.5px;
-  box-shadow: 0 2px 10px rgba(54, 124, 255, 0.18);
-}
-
-.other-select-trigger {
-  --background: #f1f1f1;
-  --background-hover: #f1f1f1;
-  --background-activated: #e8e8e8;
-  --border-color: transparent;
-  --border-radius: 12px;
-  --box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06);
-  --color: #9aa4b2;
+/* ── OtherSelect trigger (step 3) ────────────────────────────────────── */
+.signup-page .other-select-trigger {
+  --background: var(--su-field);
+  --background-hover: #eaeef5;
+  --background-activated: #e2e8f1;
+  --background-focused: #eaeef5;
+  --border-color: var(--su-line);
+  --border-radius: var(--su-radius);
+  --box-shadow: none;
+  --color: var(--su-ink);
   --padding-start: 16px;
   --padding-end: 16px;
   --padding-top: 0;
   --padding-bottom: 0;
-  height: 42px;
+  height: 48px;
   margin: 0 0 2px;
-  font-size: 14px;
-  font-weight: 400;
+  font-size: 15px;
+  font-weight: 500;
   text-transform: none;
 }
 
-.text-input {
-  --placeholder-color: #9aa4b2;
-  --placeholder-opacity: 1;
-  font-size: 14px;
+.signup-page .other-select-trigger.placeholder-state {
+  --color: #98a2b3;
+  font-weight: 400;
 }
 
-.input-icon {
-  color: #9aa4b2;
-  font-size: 18px;
-}
-
-ion-popover {
+/* ── Popover for OtherSelect ─────────────────────────────────────────── */
+.signup-page ion-popover,
+ion-popover.select-popover {
   --backdrop-opacity: 0;
 }
 
-.button-native{
-  border-color: var(#e2e5e9);
+/* ── Responsive ──────────────────────────────────────────────────────── */
+@media (max-width: 380px) {
+  .signup-page .form {
+    padding: 22px 18px 20px;
+  }
+
+  .signup-page .progress-line {
+    width: 30px;
+  }
+
+  .signup-page .step-label {
+    font-size: 9px;
+  }
 }

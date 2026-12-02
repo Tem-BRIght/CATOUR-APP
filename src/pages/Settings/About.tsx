@@ -178,7 +178,7 @@ const About: React.FC = () => {
 
           <IonItem>
             <IonLabel>
-              Pasig Catholic College<br />
+              Bernard, Ramil and Irene<br />
               <small>in partnership with Pasig City CATO</small>
             </IonLabel>
           </IonItem>

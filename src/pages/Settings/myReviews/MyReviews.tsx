@@ -4,7 +4,7 @@
 // Reads from:  /destinations/{destId}/reviews/{userId}
 // ─────────────────────────────────────────────────────────────────────────────
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   IonPage, IonHeader, IonToolbar, IonTitle, IonContent,
   IonButtons, IonBackButton, IonIcon, IonLoading, IonToast,
@@ -17,12 +17,13 @@ import {
   chatbubblesOutline, timeOutline, peopleOutline,
 } from 'ionicons/icons';
 import {
-  collection, getDocs, query, orderBy,
-  doc, deleteDoc, getDoc,
+  collection, getDocs, onSnapshot, query, orderBy,
+  doc, getDoc,
 } from 'firebase/firestore';
-import { firestore } from '../../../firebase';
+import { httpsCallable } from 'firebase/functions';
+import { firestore, functions } from '../../../firebase';
 import { useAuth } from '../../../context/AuthContext';
-import { getUserProfile, UserProfile } from '../../../services/userProfileService';
+import { UserProfile } from '../../../services/userProfileService';
 import './MyReviews.css';
 import FeedbackOverlay from '../../../components/FeedbackOverlay';
 
@@ -71,13 +72,17 @@ const MyReviews: React.FC = () => {
   const [deleteTarget, setDeleteTarget] = useState<MyReview | null>(null);
   const [deleting, setDeleting]       = useState(false);
   const [profile, setProfile]         = useState<UserProfile | null>(null);
+  const reviewsUnsubscribeRef = useRef<(() => void) | null>(null);
 
   // ── Fetch profile ──────────────────────────────────────────────────────────
   useEffect(() => {
     if (!user?.uid) return;
-    getUserProfile(user.uid)
-      .then(p => setProfile(p))
-      .catch(console.error);
+    const unsubscribe = onSnapshot(
+      doc(firestore, 'users', user.uid),
+      snapshot => setProfile(snapshot.exists() ? snapshot.data() as UserProfile : null),
+      error => console.error('[MyReviews] profile listener failed:', error),
+    );
+    return () => unsubscribe();
   }, [user?.uid]);
 
   // ── Fetch ──────────────────────────────────────────────────────────────────
@@ -188,16 +193,36 @@ const MyReviews: React.FC = () => {
     }
   }, [user?.uid]);
 
-  useEffect(() => { loadReviews(); }, [loadReviews]);
+  useEffect(() => {
+    if (!user?.uid) return;
+
+    const pointersRef = collection(firestore, 'users', user.uid, 'reviews');
+    reviewsUnsubscribeRef.current?.();
+    reviewsUnsubscribeRef.current = onSnapshot(
+      query(pointersRef, orderBy('createdAt', 'desc')),
+      () => { void loadReviews(); },
+      (error) => {
+        console.error('[MyReviews] realtime pointer listener failed:', error);
+        void loadReviews();
+      },
+    );
+
+    return () => {
+      reviewsUnsubscribeRef.current?.();
+      reviewsUnsubscribeRef.current = null;
+    };
+  }, [user?.uid, loadReviews]);
 
   // ── Delete ─────────────────────────────────────────────────────────────────
   const confirmDelete = async () => {
     if (!deleteTarget) return;
     setDeleting(true);
     try {
-      await deleteDoc(
-        doc(firestore, 'destinations', deleteTarget.destId, 'reviews', deleteTarget.reviewDocId)
-      );
+      const deleteDestinationReview = httpsCallable(functions, 'deleteDestinationReview');
+      await deleteDestinationReview({
+        destinationId: deleteTarget.destId,
+        reviewId: deleteTarget.reviewDocId,
+      });
       setReviews(prev => prev.filter(r => r.reviewDocId !== deleteTarget.reviewDocId));
       setToastMsg('Review deleted.');
     } catch (err) {

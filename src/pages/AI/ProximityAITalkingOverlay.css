@@ -500,6 +500,30 @@
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18);
 }
 
+.ai-route-map-reopen {
+  position: fixed;
+  right: 16px;
+  bottom: 80px;
+  z-index: 9999;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 46px;
+  padding: 0 18px;
+  border: 0;
+  border-radius: 24px;
+  background: linear-gradient(135deg, #ffffff 0%, #eaf3ff 100%);
+  color: #0f172a;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.2);
+}
+
+.ai-route-map-reopen ion-icon {
+  font-size: 17px;
+}
+
 .ai-route-map-frame {
   display: block;
   width: 100%;

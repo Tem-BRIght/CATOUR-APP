@@ -10,7 +10,7 @@ import {
   IonSpinner,
 } from '@ionic/react';
 import { statsChartOutline, peopleOutline, starOutline, trendingUpOutline } from 'ionicons/icons';
-import { collection, query, where, getDocs } from 'firebase/firestore';
+import { collection, query, where, onSnapshot } from 'firebase/firestore';
 import { firestore } from '../../firebase';
 import { useAuth } from '../../context/AuthContext';
 import './Analytics.css';
@@ -81,32 +81,44 @@ const TourGuideAnalytics: React.FC = () => {
 
   useEffect(() => {
     if (!currentUser?.uid) return;
-    let cancelled = false;
-
-    const loadData = async () => {
-      setLoading(true);
-      try {
-        const sessionsSnap = await getDocs(
-          query(collection(firestore, 'sessions'), where('guideId', '==', currentUser.uid))
-        );
-        const feedbackSnap = await getDocs(
-          query(collection(firestore, 'feedback'), where('guideId', '==', currentUser.uid))
-        );
-
-        if (cancelled) return;
-
-        setSessions(sessionsSnap.docs.map((doc) => ({ id: doc.id, ...doc.data() })));
-        setFeedback(feedbackSnap.docs.map((doc) => ({ id: doc.id, ...doc.data() })));
-      } catch (error) {
-        console.error('[Analytics] load failed:', error);
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
+    setLoading(true);
+    let sessionsReady = false;
+    let feedbackReady = false;
+    const finishInitialLoad = () => {
+      if (sessionsReady && feedbackReady) setLoading(false);
     };
 
-    loadData();
+    const unsubscribeSessions = onSnapshot(
+      query(collection(firestore, 'sessions'), where('guideId', '==', currentUser.uid)),
+      (snapshot) => {
+        setSessions(snapshot.docs.map((sessionDoc) => ({ id: sessionDoc.id, ...sessionDoc.data() })));
+        sessionsReady = true;
+        finishInitialLoad();
+      },
+      (error) => {
+        console.error('[Analytics] sessions listener failed:', error);
+        sessionsReady = true;
+        finishInitialLoad();
+      },
+    );
+
+    const unsubscribeFeedback = onSnapshot(
+      query(collection(firestore, 'feedback'), where('guideId', '==', currentUser.uid)),
+      (snapshot) => {
+        setFeedback(snapshot.docs.map((feedbackDoc) => ({ id: feedbackDoc.id, ...feedbackDoc.data() })));
+        feedbackReady = true;
+        finishInitialLoad();
+      },
+      (error) => {
+        console.error('[Analytics] feedback listener failed:', error);
+        feedbackReady = true;
+        finishInitialLoad();
+      },
+    );
+
     return () => {
-      cancelled = true;
+      unsubscribeSessions();
+      unsubscribeFeedback();
     };
   }, [currentUser?.uid]);
 

@@ -1,4 +1,4 @@
-import React, { useMemo, useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   IonBackButton,
   IonButton,
@@ -11,15 +11,55 @@ import {
 } from '@ionic/react';
 import { sendEmailVerification } from 'firebase/auth';
 import { auth, getAuthActionCodeSettings } from '../../../firebase';
+import { updateUserProfile } from '../../../services/userProfileService';
 
 const VerifyEmail: React.FC = () => {
   const [status, setStatus] = useState<'idle' | 'sending' | 'sent' | 'error'>('idle');
   const [message, setMessage] = useState('');
   const [cooldown, setCooldown] = useState<number>(0);
+  const [isVerified, setIsVerified] = useState(auth.currentUser?.emailVerified ?? false);
   const timerRef = useRef<number | null>(null);
 
   const currentUser = auth.currentUser;
-  const isVerified = useMemo(() => currentUser?.emailVerified ?? false, [currentUser?.emailVerified]);
+
+  useEffect(() => {
+    let active = true;
+
+    const refreshVerification = async () => {
+      const user = auth.currentUser;
+      if (!user || user.emailVerified) {
+        if (active && user?.emailVerified) setIsVerified(true);
+        return;
+      }
+
+      try {
+        await user.reload();
+        if (!active) return;
+
+        const verified = auth.currentUser?.emailVerified ?? false;
+        setIsVerified(verified);
+        if (verified) {
+          setMessage('Email verified. Your account is ready.');
+          await updateUserProfile(user.uid, { emailVerified: true });
+        }
+      } catch (err) {
+        console.debug('[VerifyEmail] verification refresh unavailable:', err);
+      }
+    };
+
+    void refreshVerification();
+    const intervalId = window.setInterval(() => { void refreshVerification(); }, 3000);
+    const handleResume = () => { void refreshVerification(); };
+    window.addEventListener('focus', handleResume);
+    document.addEventListener('visibilitychange', handleResume);
+
+    return () => {
+      active = false;
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', handleResume);
+      document.removeEventListener('visibilitychange', handleResume);
+    };
+  }, []);
 
   const handleResend = async () => {
     if (!currentUser) {

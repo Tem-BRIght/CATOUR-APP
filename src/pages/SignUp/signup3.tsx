@@ -53,14 +53,23 @@ const SignUP3: React.FC = () => {
   // ── Auto-calc age from DOB ────────────────────────────────────────────────
   const handleDobChange = (value: string) => {
     setDateOfBirth(value);
-    if (value) {
-      const today   = new Date();
-      const dob     = new Date(value);
-      let calcAge   = today.getFullYear() - dob.getFullYear();
-      const m       = today.getMonth() - dob.getMonth();
-      if (m < 0 || (m === 0 && today.getDate() < dob.getDate())) calcAge--;
-      if (calcAge >= 0) setAge(String(calcAge));
+    if (!value) {
+      // Date was cleared — drop the stale auto-calculated age too, otherwise
+      // a leftover value (e.g. "3" from an earlier pick) stays visible next
+      // to an empty Date of Birth field.
+      setAge('');
+      return;
     }
+    const today = new Date();
+    const dob   = new Date(value);
+    if (Number.isNaN(dob.getTime())) {
+      setAge('');
+      return;
+    }
+    let calcAge = today.getFullYear() - dob.getFullYear();
+    const m     = today.getMonth() - dob.getMonth();
+    if (m < 0 || (m === 0 && today.getDate() < dob.getDate())) calcAge--;
+    setAge(calcAge >= 0 ? String(calcAge) : '');
   };
 
   const ageValidationLabel = (() => {
@@ -204,9 +213,9 @@ const SignUP3: React.FC = () => {
 
   return (
     <IonPage>
-      <IonContent className="login-content" fullscreen>
+      <IonContent className="login-content signup-page" fullscreen>
 
-        <IonToolbar style={{ '--background': 'transparent', '--border-width': '0' }}>
+        <IonToolbar className="signup-toolbar">
           <IonButtons slot="start">
             <IonBackButton defaultHref="/signup2" />
           </IonButtons>
@@ -246,17 +255,6 @@ const SignUP3: React.FC = () => {
                 <p className="photo-hint">{profilePic ? 'Tap to change photo' : 'Tap the camera icon to upload a profile picture'}</p>
               </div>
 
-              {/* Name fields */}
-              <IonLabel position="stacked" className="signup-3-label">First Name *</IonLabel>
-              <IonItem className="input-item">
-                <IonInput placeholder="Enter your first name" value={signupData.firstName} readonly className="text-input" />
-              </IonItem>
-
-              <IonLabel position="stacked" className="signup-3-label">Surname *</IonLabel>
-              <IonItem className="input-item">
-                <IonInput placeholder="Enter your surname" value={signupData.surname} readonly className="text-input" />
-              </IonItem>
-
               {/* Date of Birth */}
               <IonLabel position="stacked" className="signup-3-label">Date of Birth *</IonLabel>
               <IonItem className="input-item">
@@ -290,7 +288,6 @@ const SignUP3: React.FC = () => {
               </IonItem>
 
               {/* Nationality */}
-              <IonLabel position="stacked" className="signup-3-label">Nationality *</IonLabel>
               <OtherSelect
                 label="Nationality"
                 options={NATIONALITIES}
@@ -305,7 +302,6 @@ const SignUP3: React.FC = () => {
               />
 
               {/* Religion */}
-              <IonLabel position="stacked" className="signup-3-label">Religion *</IonLabel>
               <OtherSelect
                 label="Religion"
                 options={RELIGIONS}
@@ -319,8 +315,7 @@ const SignUP3: React.FC = () => {
                 placeholder="Select your religion"
               />
 
-            </div>
-
+              
             {/* ── Address ──────────────────────────────────────────────────── */}
             <IonLabel position="stacked" className="signup-3-label">Address *</IonLabel>
             <IonItem className="input-item">
@@ -369,6 +364,11 @@ const SignUP3: React.FC = () => {
                 <p className="terms-error">Please accept the terms to continue</p>
               )}
             </div>
+
+            </div>
+
+
+            
 
             <IonButton
               expand="block"

@@ -1,17 +1,19 @@
 // src/pages/Home/home.tsx
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
+  IonAlert,
   IonContent, IonHeader, IonPage, IonToolbar,
   IonSearchbar, IonButtons, IonButton, IonIcon,
   IonGrid, IonRow, IonCol, IonCard,
   IonImg, IonAvatar, IonToast,
 } from '@ionic/react';
-import { useHistory } from 'react-router-dom';
+import { useHistory, useLocation } from 'react-router-dom';
 import {
   search, searchOutline, personOutline, notificationsOutline,
-  location, star, heart, heartOutline,
+  location as locationIcon, star, heart, heartOutline, powerOutline,
 } from 'ionicons/icons';
-import { collection, doc, getDocs, limit, onSnapshot, orderBy, query } from 'firebase/firestore';
+import { Capacitor } from '@capacitor/core';
+import { collection, doc, limit, onSnapshot, orderBy, query } from 'firebase/firestore';
 import { firestore } from '../../firebase';
 import { useAuth } from '../../context/AuthContext';
 import {
@@ -24,7 +26,6 @@ import { Destination } from '../../types';
 import { useUserLocation } from '../../services/useUserLocation';
 import { formatDistance } from '../../services/distance';
 import { useProximityAI } from '../../context/Proximityaicontext';
-import OfflineBanner from '../../components/OfflineBanner';
 import { SkeletonHome } from '../../components/Skeleton';
 import './Home.css';
 
@@ -37,6 +38,7 @@ const truncate = (text: string = '', maxLength = 60) =>
 /* ─── Main component ──────────────────────────────────────────────────── */
 const Home: React.FC = () => {
   const history = useHistory();
+  const location = useLocation();
   const { isAuthenticated, isLoading: authLoading, user } = useAuth();
   const { coords } = useUserLocation();
   const { triggerGeneric } = useProximityAI();
@@ -49,6 +51,7 @@ const Home: React.FC = () => {
   const [isLoading, setIsLoading]     = useState(true);
   const [unreadCount, setUnreadCount] = useState(0);
   const [toastMsg, setToastMsg]       = useState('');
+  const [showExitPrompt, setShowExitPrompt] = useState(false);
   // rank map: destination title → rank number (1 = most visited)
   const [visitRanks, setVisitRanks]   = useState<Map<string, number>>(new Map());
 
@@ -106,21 +109,12 @@ const Home: React.FC = () => {
     };
   }, [authLoading, isAuthenticated]);
 
-  // ── visit ranks (one-shot fetch + periodic refresh) ──────────────────────
-  // Visit ranks change infrequently and don't warrant a real-time listener on
-  // up to 500 docs. A one-shot read on mount + a 5-minute refresh keeps the
-  // #ribbons current without Firestore listener overhead.
+  // ── real-time visit ranks ────────────────────────────────────────────────
   useEffect(() => {
     if (authLoading || !isAuthenticated) return;
-    let cancelled = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-
-    const fetchRanks = async () => {
-      try {
-        const snap = await getDocs(
-          query(collection(firestore, 'visits'), orderBy('createdAt', 'desc'), limit(500)),
-        );
-        if (cancelled) return;
+    const unsubscribe = onSnapshot(
+      query(collection(firestore, 'visits'), orderBy('createdAt', 'desc'), limit(500)),
+      (snap) => {
         const countMap = new Map<string, number>();
         snap.forEach(d => {
           const name: string = (d.data() as any).destinationTop ?? '';
@@ -130,20 +124,11 @@ const Home: React.FC = () => {
         const rankMap = new Map<string, number>();
         ranked.forEach(([name], i) => rankMap.set(name, i + 1));
         setVisitRanks(rankMap);
-      } catch (err) {
-        console.error('[Home] visit ranks fetch error:', err);
-      }
-    };
+      },
+      (error) => console.error('[Home] visit ranks listener error:', error),
+    );
 
-    fetchRanks();
-    // Refresh every 5 minutes instead of a continuous listener
-    const REFRESH_MS = 5 * 60 * 1000;
-    timer = setInterval(fetchRanks, REFRESH_MS);
-
-    return () => {
-      cancelled = true;
-      if (timer) clearInterval(timer);
-    };
+    return () => unsubscribe();
   }, [authLoading, isAuthenticated]);
 
   // ── real-time RTDB favorites listener ────────────────────────────────────
@@ -164,6 +149,35 @@ const Home: React.FC = () => {
     });
     return () => unsub();
   }, [user?.uid]);
+
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform() || location.pathname !== '/home') return;
+
+    let backButtonListener: { remove: () => Promise<void> } | undefined;
+    let cancelled = false;
+
+    const registerBackButton = async () => {
+      const { App } = await import('@capacitor/app');
+      const listener = await App.addListener('backButton', () => {
+        if (cancelled || location.pathname !== '/home') return;
+        setShowExitPrompt(true);
+      });
+
+      if (cancelled || location.pathname !== '/home') {
+        void listener.remove();
+        return;
+      }
+
+      backButtonListener = listener;
+    };
+
+    void registerBackButton();
+
+    return () => {
+      cancelled = true;
+      void backButtonListener?.remove();
+    };
+  }, [location.pathname]);
 
   // ── Distance helper ────────────────────────────────────────────────────
   const getDistance = (dest: Destination): string => {
@@ -218,6 +232,23 @@ const Home: React.FC = () => {
   const handleDestinationClick = (dest: Destination) =>
     history.push(`/destination/${dest.id}`, dest);
 
+  const handleQuitApp = async () => {
+    setShowExitPrompt(false);
+
+    if (!Capacitor.isNativePlatform()) {
+      setToastMsg('Exit is available in the native app only.');
+      return;
+    }
+
+    try {
+      const { App } = await import('@capacitor/app');
+      await App.exitApp();
+    } catch (error) {
+      console.error('[Home] exit app failed:', error);
+      setToastMsg('Unable to quit the app right now.');
+    }
+  };
+
   /** Navigate to Maps when the user taps or types in the searchbar */
   const goToMaps = () => history.push('/maps');
 
@@ -232,7 +263,6 @@ const Home: React.FC = () => {
     // pointercancel well before LONG_PRESS_MS elapses, so the timer below
     // never gets to run — every press resolves as a tap no matter how long
     // you actually hold it.
-    if (e.cancelable) e.preventDefault();
     e.currentTarget.setPointerCapture?.(e.pointerId);
     longPressFiredRef.current = false;
     longPressTimerRef.current = setTimeout(() => {
@@ -261,6 +291,17 @@ const Home: React.FC = () => {
   return (
     <IonPage>
       {/* ── Header ── */}
+      <IonAlert
+        isOpen={showExitPrompt}
+        header="Quit app?"
+        message="Do you want to quit this app or stay here?"
+        buttons={[
+          { text: 'Stay in app', role: 'cancel', handler: () => setShowExitPrompt(false) },
+          { text: 'Quit app', handler: handleQuitApp }
+        ]}
+        onDidDismiss={() => setShowExitPrompt(false)}
+      />
+
       <IonHeader className="header">
         <IonToolbar className="top-bar">
           <IonButtons slot="start" className="left-icons">
@@ -271,7 +312,6 @@ const Home: React.FC = () => {
             </IonButton>
           </IonButtons>
 
-          {/* Tapping the searchbar navigates to Maps */}
           <div
             className="main-search-tap-area"
             onClick={goToMaps}
@@ -299,7 +339,6 @@ const Home: React.FC = () => {
         </IonToolbar>
       </IonHeader>
 
-      <OfflineBanner />
 
       <IonContent fullscreen>
         {/* AI guide FAB — tap opens AI Guide, long-press (600ms) starts a normal AI conversation */}
@@ -361,7 +400,7 @@ const Home: React.FC = () => {
                 </div>
                 <div className="card-body">
                   <div className="card-location">
-                    <IonIcon icon={location} />
+                    <IonIcon icon={locationIcon} />
                     <span className="location-text">{place.address}</span>
                   </div>
                   <h3 className="card-title">{place.title || place.name}</h3>
@@ -448,7 +487,7 @@ const Home: React.FC = () => {
                           {dest.reviews && <span className="review-count">({dest.reviews})</span>}
                         </div>
                         <div className="distance">
-                          <IonIcon icon={location} />
+                          <IonIcon icon={locationIcon} />
                           <span>{getDistance(dest)}</span>
                         </div>
                       </div>
